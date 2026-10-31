@@ -250,6 +250,13 @@ class DBLocale(Flag):
             return DBLocale.ZH_HANT
         return DBLocale.UND
 
+class DBLocation(Enum):
+    '''
+    The relationship between an artist and a country.
+    '''
+    BASED_IN = 0
+    NATIONALITY = 1
+
 class DBMediaTag(Flag):
     '''
     The additional info of the song.

@@ -13,7 +13,10 @@ test('Preferences reset major versions and retain values while filling minor def
   assert.equal(restore('{bad').view, 'songs');
   assert.equal(restore({ version: '2.0', theme: 'red' }).theme, 'blue');
   const value = restore({ version: '1.9', theme: 'red', view: 'missing' });
-  assert.equal(value.theme, 'red'); assert.equal(value.pinned, false); assert.equal(value.view, 'songs'); assert.equal(value.version, '1.2');
+  assert.equal(value.theme, 'red'); assert.equal(value.pinned, false); assert.equal(value.view, 'songs'); assert.equal(value.version, '1.3');
+  assert.equal(value.showResolvedIssueCount, false);
+  assert.equal(restore({ version: '1.2', showResolvedIssueCount: true }).showResolvedIssueCount, true);
+  assert.equal(restore({ version: '1.2', showResolvedIssueCount: 'false' }).showResolvedIssueCount, false);
   assert.equal(value.autoEditMetadata, false);
   assert.equal(restore({ version: '1.1', autoEditMetadata: true }).autoEditMetadata, true);
   assert.equal(restore({ version: '1.1', autoEditMetadata: 'false' }).autoEditMetadata, false);
@@ -38,4 +41,14 @@ test('Mapping defaults and Category retain explicit Status precedence', () => {
   assert.match(compile('mappings', {}).where, /status = 1/);
   assert.match(compile('mappings', { filters: [{ field: 'category', value: 'incoming' }] }).where, /source_type = 1/);
   assert.doesNotMatch(compile('mappings', { filters: [{ field: 'category', value: 'pending' }, { field: 'status', value: '2' }] }).where, /status = 0/);
+});
+
+test('Entry Group Status accepts only its enum and binds group predicates independently of mapping status', () => {
+  for (const value of ['CONFIRMED', 'PENDING', 'REJECTED', 'MAPPED', 'UNMAPPED']) {
+    const query = compile('entries', { filters: [{ field: 'group_status', value }] }, { arrays: ['group_status'] });
+    assert.deepEqual(query.params, [value]);
+    assert.match(query.where, /unnest\(p\.group_status\)/);
+    assert.doesNotMatch(query.where, /unnest\(p\.status\)/);
+  }
+  for (const value of ['INVALID', "CONFIRMED' OR true --", '', null]) assert.throws(() => compile('entries', { filters: [{ field: 'group_status', value }] }), /Invalid Group Status/);
 });

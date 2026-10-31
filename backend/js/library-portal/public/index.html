@@ -57,8 +57,8 @@
 
     <main class="content">
       <div class="portal-topbar">
-      <header class="portal-heading"><h1 id="portal-title">Songs</h1><div class="portal-actions"><div id="mode-switch" class="hidden"><button data-mode="entry-groups">Entry Group</button><button data-mode="mappings">Entry Mapping</button></div><div id="gallery-mode-switch" class="hidden" role="group" aria-label="Gallery mode"><button data-mode="albums">Album</button><button data-mode="artists">Artist</button><button data-mode="songs">Song</button></div><span id="artist-action"></span><button id="portal-reload" class="toolbar-icon-btn" title="Reload" aria-label="Reload"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M13 6.5h5v-5M17.66 17.66a8 8 0 1 1 0-13"/></svg></button></div></header>
-      <div id="portal-query"><select id="gallery-grouping" class="hidden" aria-label="Group by"></select><button id="portal-filter" class="toolbar-icon-btn" aria-label="Filter and sort"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4h14v1.5H3V4Zm2.5 5h9v1.5h-9V9ZM8 14h4v1.5H8V14Z"/></svg></button><input id="portal-search" type="search" placeholder="Search" aria-label="Search"></div>
+      <header class="portal-heading"><h1 id="portal-title">Songs</h1><div class="portal-actions"><div id="mode-switch" class="hidden"><button data-mode="entry-groups">Entry Group</button><button data-mode="mappings">Entry Mapping</button></div><div id="gallery-mode-switch" class="hidden" role="group" aria-label="Gallery mode"><button data-mode="albums">Album</button><button data-mode="artists">Artist</button><button data-mode="songs">Song</button></div><span id="artist-action"></span><button id="add-country-btn" class="toolbar-icon-btn hidden" type="button" title="Add country" aria-label="Add country"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M9.25 3h1.5v6.25H17v1.5h-6.25V17h-1.5v-6.25H3v-1.5h6.25V3Z"/></svg></button><button id="portal-reload" class="toolbar-icon-btn" title="Reload" aria-label="Reload"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M13 6.5h5v-5M17.66 17.66a8 8 0 1 1 0-13"/></svg></button></div></header>
+      <div id="portal-query"><button id="gallery-sort" class="toolbar-icon-btn hidden" type="button" title="Sort" aria-label="Sort"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4h14v1.5H3V4Zm2.5 5h9v1.5h-9V9ZM8 14h4v1.5H8V14Z"/></svg></button><select id="gallery-grouping" class="hidden" aria-label="Group by"></select><button id="portal-filter" class="toolbar-icon-btn" aria-label="Filter and sort"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4h14v1.5H3V4Zm2.5 5h9v1.5h-9V9ZM8 14h4v1.5H8V14Z"/></svg></button><input id="portal-search" type="search" placeholder="Search" aria-label="Search"></div>
       <nav id="portal-pagination" aria-label="Pagination"></nav>
       <p id="portal-error" role="alert" class="form-message"></p>
       </div>
@@ -222,8 +222,10 @@
   <script src="js/app-config.js"></script>
   <script src="js/api-client.js"></script>
   <script src="app.js"></script>
+  <script src="js/merge-preview.js"></script>
+  <script src="js/album-merge-ui.js"></script>
   <script src="js/portal-model.js"></script>
   <script src="js/portal-enums.js"></script>
-  <script src="js/gallery-model.js"></script><script src="js/gallery-ui.js"></script><script src="js/portal-responsive.js"></script><script src="js/portal-ui.js"></script>
+  <script src="js/country-ui.js"></script><script src="js/gallery-model.js"></script><script src="js/gallery-ui.js"></script><script src="js/portal-responsive.js"></script><script src="js/portal-ui.js"></script>
 </body>
 </html>

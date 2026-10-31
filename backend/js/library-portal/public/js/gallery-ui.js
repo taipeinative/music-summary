@@ -3,10 +3,24 @@ let portalGalleryGroups = [];
 function portalGalleryPrefs(prefs) {
   const mode = typeof prefs.mode === 'string' && Object.hasOwn(PortalGallery.modes, prefs.mode) ? prefs.mode : 'albums';
   const groupBy = PortalGallery.modes[mode].includes(prefs.groupBy) ? prefs.groupBy : PortalGallery.modes[mode][0];
-  return { ...prefs, mode, groupBy };
+  const sorts = prefs.sorts && typeof prefs.sorts === 'object' && !Array.isArray(prefs.sorts) ? prefs.sorts : {};
+  const sort = Array.isArray(sorts[mode]) ? sorts[mode] : [];
+  const filtersByMode = prefs.filtersByMode && typeof prefs.filtersByMode === 'object' && !Array.isArray(prefs.filtersByMode) ? prefs.filtersByMode : {};
+  const filters = Array.isArray(filtersByMode[mode]) ? filtersByMode[mode] : [];
+  return { ...prefs, mode, groupBy, sorts, sort, filtersByMode, filters };
 }
 function portalGalleryUrl(prefs, extra = {}) {
-  return '/api/v1/gallery?' + new URLSearchParams({ mode: prefs.mode, groupBy: prefs.groupBy, search: prefs.search, ...extra });
+  return '/api/v1/gallery?' + new URLSearchParams({ mode: prefs.mode, groupBy: prefs.groupBy, search: prefs.search || '', sort: JSON.stringify(prefs.sort || []), filters: JSON.stringify(prefs.filters || []), ...extra });
+}
+function portalGallerySort(prefs) {
+  return portalFilter({
+    resource: prefs.mode, prefs, extraSortFields: PortalGallery.sortFields[prefs.mode] || [],
+    onApply: (candidate) => portalNavigate('gallery', {
+      ...prefs,
+      sorts: { ...prefs.sorts, [prefs.mode]: candidate.sort },
+      filtersByMode: { ...prefs.filtersByMode, [prefs.mode]: candidate.filters }
+    })
+  });
 }
 function portalGalleryCard(row, mode) {
   const artwork = getArtworkUrl(row.artwork);
@@ -35,8 +49,11 @@ function portalGalleryMoreLabel(button, group) {
 }
 async function portalLoadGallery(prefs, request) {
   prefs = portalGalleryPrefs(prefs);
+  $('gallery-sort').onclick = () => portalGallerySort(prefs);
+  $('gallery-sort').title = 'Filter and sort';
+  $('gallery-sort').setAttribute('aria-label', $('gallery-sort').title);
   const select = $('gallery-grouping');
-  select.innerHTML = PortalGallery.modes[prefs.mode].map((key) => `<option value="${key}" ${key === prefs.groupBy ? 'selected' : ''}>${key[0].toUpperCase() + key.slice(1)}</option>`).join('');
+  select.innerHTML = PortalGallery.modes[prefs.mode].map((key) => `<option value="${key}" ${key === prefs.groupBy ? 'selected' : ''}>${PortalGallery.countryGroups[key] || key[0].toUpperCase() + key.slice(1)}</option>`).join('');
   select.onchange = () => portalNavigate('gallery', { ...prefs, search: $('portal-search').value, groupBy: select.value }).catch(portalError);
   $('gallery-mode-switch').querySelectorAll('button').forEach((button) => {
     button.classList.toggle('active', button.dataset.mode === prefs.mode);
@@ -54,6 +71,7 @@ async function portalLoadGallery(prefs, request) {
   if (request !== portalRequest) return;
   portalPreferences.view = 'gallery';
   portalPreferences.views.gallery = prefs;
+  $('gallery-sort').classList.toggle('is-active', Boolean(prefs.sort.length || prefs.filters.length));
   state.currentView = { type: 'gallery', key: prefs.mode, label: 'Gallery' };
   portalGalleryGroups = payload.groups;
   $('results').innerHTML = payload.groups.map((group, index) => `<section class="gallery-group" data-group-index="${index}"><h2 style="--depth: ${group.depth}">${escapeHtml(group.label)}<small>${group.total}</small></h2><div class="gallery-members"><div class="gallery-grid">${group.rows.map((row) => portalGalleryCard(row, prefs.mode)).join('')}</div><button type="button" class="secondary-btn gallery-more" aria-label="Load more ${escapeHtml(group.label)}"></button></div></section>`).join('') || '<div class="empty-state">No results</div>';

@@ -88,6 +88,14 @@ The new schema of the database has the following specifications:
 | created_at | | `Timestamp` | The timestamp of the entry creation. |
 | updated_at | | `Timestamp` | The timestamp of the last entry update. |
 
+#### countries
+
+| Field | Key | Type | Description |
+| ----- | --- | ---- | ----------- |
+| country_code | PRIMARY | `String` | Exactly two uppercase ASCII letters, enforced by `CHECK (country_code ~ '^[A-Z]{2}$')`. |
+
+No fixed list of country codes is enforced. Codes can be added as needed; foreign keys prevent removing a code while it is still referenced. Display names belong in `country_titles`, not this table.
+
 #### entries
 
 | Field | Key | Type | Description |
@@ -218,6 +226,27 @@ UNIQUE (authority, authority_code)
 | authority | [`DBAuthority`](#dbauthority) | The authority that issues the identifier. |
 | authority_code | `String` | The identifier attached to the artist. |
 
+#### artist_countries
+
+```sql
+PRIMARY KEY (artist_id, relation, country_code)
+FOREIGN KEY (artist_id) REFERENCES artists(artist_id)
+FOREIGN KEY (country_code) REFERENCES countries(country_code)
+CHECK (relation IN (0, 1))
+```
+
+| Field | Type | Description |
+| ----- | ---- | ----------- |
+| artist_id | `Integer` | The artist ID; required. |
+| country_code | `String` | The country code; required. |
+| relation | [`DBLocation`](#dblocation) | The relationship to the country; required, with no default. Stored as `smallint`. |
+
+Multiple countries are allowed for each relationship type, and the same country may appear under both types. Missing relationships represent unknown or unrecorded information; do not insert placeholder rows with empty or null country codes. This does not distinguish unknown, not investigated and not applicable.
+
+`BASED_IN` means a long-term base of activity, not a temporary tour destination. `NATIONALITY` means an individual's nationality, not birthplace, language, a group's place of formation or its members' nationalities. Groups may have `BASED_IN` relationships without nationality relationships.
+
+Artist-country changes must update `artists.updated_at` and write `change_log` in the same transaction. Imports and edits that omit country information must preserve existing relationships. Artist merges transfer the source relationships to the target and deduplicate by the full primary key before deleting the source artist. Different countries are retained, not treated as duplicates. Deleting an artist requires explicitly removing and logging its relationships; no cascading delete is configured. Any future overview must aggregate these relationships before joining to avoid duplicate artist rows.
+
 #### artist_relations
 
 ```sql
@@ -243,6 +272,30 @@ UNIQUE (artist_id, locale)
 | locale | [`DBLocale`](#dblocale) | The language code. |
 | normalized_title | `String` | The normalized title column. |
 | title | `String` | The artist title in the given language. |
+
+#### country_titles
+
+```sql
+UNIQUE (country_code, locale)
+FOREIGN KEY (country_code) REFERENCES countries(country_code)
+CHECK (btrim(title) <> '')
+CREATE UNIQUE INDEX unique_primary_country_title
+ON country_titles(country_code) WHERE fallback = true;
+```
+
+| Field | Type | Description |
+| ----- | ---- | ----------- |
+| country_code | `String` | The country code; required. |
+| fallback | `Boolean` | The fallback title flag; required, defaults to `false`. |
+| locale | [`DBLocale`](#dblocale) | The title language; required, defaults to `UND` (`1`). |
+| normalized_title | `String` | The normalized title for matching; required. |
+| title | `String` | The localized country name; required and not blank. |
+
+Each country must have exactly one fallback title when a write transaction completes. The partial unique index enforces at most one; the country write operation must also validate that one exists. Country creation and its titles must be written in the same transaction. Title locales must be valid individual `DBLocale` values, not combined flags; explicitly provide a known language rather than relying on `UND`. Country and title changes must be recorded in `change_log`.
+
+For an existing database, create `COUNTRIES_TABLE`, `COUNTRY_TITLES_TABLE`, then `ARTIST_COUNTRIES_TABLE` from `music_db.schema` in one transaction before deploying the updated Portal audit configuration. The `artists` table must already exist. Defining constants in `schema.py` does not migrate an existing database. No default country rows are seeded. The Portal's Node and Python audit paths share the new table keys in `audit-tables.json`.
+
+Run `python backend/py/create_country_tables.py --host localhost --dbname <database> --user <user>` for this schema-only migration. The script prompts for a password unless `PGPASSWORD` is set and commits all three table definitions together. It does not import or delete artist data. `DBJSONSource.load()` and the legacy artist/song migration scripts also create these tables for new databases. Country editing and validation of exactly one fallback title remain responsibilities of future country write operations; this schema does not add a country editor or change the clipboard JSON format.
 
 #### entry_mapping
 
@@ -508,6 +561,17 @@ A 32-bit integer enum. Can be used as a flag enum if needed.
 | 32768 | ZH_HANT | Traditional Chinese. |
 
 *The value from 65536 (2<sup>16</sup>) all the way to 2<sup>30</sup> are reserved.*
+
+#### DBLocation
+
+An integer-valued Python `Enum`, stored as PostgreSQL `smallint` (not a flag enum).
+
+| Value | Display Title | Description |
+| ----: | ------------- | ----------- |
+| 0 | BASED_IN | A long-term base of activity. |
+| 1 | NATIONALITY | An individual's nationality. |
+
+Used by `artist_countries.relation`. Always provide the relationship explicitly.
 
 #### DBMediaTag
 

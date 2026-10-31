@@ -1022,6 +1022,7 @@ function renderTableDataTable() {
 }
 
 function getTablePrimaryKey(key) {
+  if (key === 'country') return 'country_code';
   if (key === 'album') {
     return 'album_id';
   }
@@ -2905,10 +2906,8 @@ function getPreviewValidationErrors(preview) {
   for (const album of Array.isArray(preview.song?.albums) ? preview.song.albums : []) {
     const albumLabel = album?.albumId ? `Album ${album.albumId}` : (!album?.albumId && album?.createMissing ? 'New Album' : 'Album');
     errors.push(...getTitleValidationErrors(album?.titles, albumLabel, { required: !album?.albumId && Boolean(album?.createMissing) }));
-    if (!isCompilationAlbumType(album?.albumType)) {
-      for (const artist of Array.isArray(album?.artists) ? album.artists : []) {
-        errors.push(...getArtistValidationErrors(artist, !artist?.artistId && artist?.createMissing ? 'New Artist' : 'Album artist'));
-      }
+    for (const artist of Array.isArray(album?.artists) ? album.artists : []) {
+      errors.push(...getArtistValidationErrors(artist, !artist?.artistId && artist?.createMissing ? 'New Artist' : 'Album artist'));
     }
   }
 
@@ -2949,7 +2948,7 @@ function hasResolvedFallbackTitleLocaleIssue(preview) {
 
 function getVisiblePreviewErrors(preview) {
   const errors = Array.isArray(preview.errors) ? preview.errors : [];
-  const hasMissingArtist = getPreviewArtists(preview.song, { includeCompilationAlbumArtists: false })
+  const hasMissingArtist = getPreviewArtists(preview.song)
     .some((artist) => !artist.artistId && !artist.createMissing && !hasSongArtistReference(artist));
   const hasMissingAlbum = (Array.isArray(preview.song?.albums) ? preview.song.albums : [])
     .some((album) => !album.albumId && !album.createMissing);
@@ -3232,6 +3231,8 @@ function getPreviewCollectionIndex(element, selector) {
 }
 
 function getSearchTerm(button) {
+  const countryRow = button.closest('[data-country-row]');
+  if (countryRow) return countryRow.querySelector('[data-country-code]').value.trim();
   const referenceRow = button.closest('[data-reference-artist-row], [data-reference-album-row], [data-album-track-row], [data-artist-relation-row], [data-artist-merge-row], [data-entry-group-row], [data-entry-mapping-row]');
   if (referenceRow) {
     const label = referenceRow.querySelector('.preview-reference-label')?.textContent?.trim();
@@ -3272,7 +3273,7 @@ function renderPreviewSearchResults(rows, type) {
           <span class="preview-search-result-title">${escapeHtml(row.label || `${type} ${row.id}`)}${escapeHtml(year)}</span>
           ${artist ? `<span class="preview-search-result-meta">${escapeHtml(artist)}</span>` : ''}
         </span>
-        <span class="preview-search-result-id">ID ${escapeHtml(row.id)}</span>
+        <span class="preview-search-result-id">${type === 'country' ? '' : 'ID '}${escapeHtml(row.id)}</span>
       </button>
     `;
   }).join('');
@@ -3281,7 +3282,7 @@ function renderPreviewSearchResults(rows, type) {
 function renderPreviewSearchBox(type, query = '') {
   const placeholder = type === 'entry-group'
     ? 'Search by group, canonical song, or entry'
-    : 'Search by title, alias, or authority';
+    : type === 'country' ? 'Search by country code or name' : 'Search by title, alias, or authority';
   return `
     <div class="preview-side-search">
       <label>
@@ -3320,7 +3321,7 @@ async function searchPreviewSidePanel(type, query) {
   `;
   const resultContainer = resultsPanel.querySelector('[data-preview-side-search-results]');
   const input = resultsPanel.querySelector('[data-preview-side-search-input]');
-  if (!query.trim()) {
+  if (!query.trim() && type !== 'country') {
     resultContainer.innerHTML = '<p class="preview-empty">Enter a search term.</p>';
     input?.focus();
     positionPreviewSearchResults();
@@ -3330,7 +3331,9 @@ async function searchPreviewSidePanel(type, query) {
   resultContainer.innerHTML = '<p class="preview-empty">Searching...</p>';
   const hideSearchToast = showSearchToast(`Searching ${type}...`);
   try {
-    const payload = await fetchJson(`/api/search/${encodeURIComponent(type)}?q=${encodeURIComponent(query)}`);
+    const payload = type === 'country'
+      ? { rows: (await fetchJson(`/api/v1/countries/options?search=${encodeURIComponent(query)}`)).map((row) => ({ id: row.country_code, label: row.title })) }
+      : await fetchJson(`/api/search/${encodeURIComponent(type)}?q=${encodeURIComponent(query)}`);
     const rows = payload.rows || [];
     resultContainer.innerHTML = renderPreviewSearchResults(rows, type);
     input?.focus();
@@ -3609,7 +3612,7 @@ function positionPreviewSearchResults() {
   const gap = 32;
   const availableWidth = window.innerWidth - rect.right - gap - 16;
   const width = Math.max(260, Math.min(328, availableWidth));
-  panel.style.left = `${Math.round(rect.right + gap)}px`;
+  panel.style.left = `${Math.round(Math.min(rect.right + gap, window.innerWidth - width - 16))}px`;
   panel.style.top = `${Math.round(contentRect.top)}px`;
   panel.style.width = `${Math.round(width)}px`;
   panel.style.maxHeight = `${Math.max(220, Math.round(window.innerHeight - contentRect.top - 32))}px`;
@@ -4681,6 +4684,11 @@ async function openEntryGroupRow(groupId) {
   showEntryGroupDetail(state.rows[groupIndex]);
 }
 
+function renderLinkedSongAudio(audio) {
+  if (!audio?.trim()) return '';
+  return `<span class="detail-song-audio" data-detail-audio-player data-audio-url="${escapeHtml(audio.trim())}"><button class="detail-audio-button" type="button" data-detail-audio-toggle title="Play audio" aria-label="Play audio">${audioPlayIcon}</button></span>`;
+}
+
 function renderAlbumTrackSection(tracks) {
   if (!Array.isArray(tracks) || !tracks.length) {
     return '<p class="detail-empty-text">No linked songs</p>';
@@ -4693,9 +4701,10 @@ function renderAlbumTrackSection(tracks) {
       track.duration ? formatDuration(Number(track.duration)) : null
     ].filter(Boolean).join(' · ');
     return `
-      <div class="detail-mini-card">
+      <div class="detail-mini-card detail-song-card"><div class="detail-song-info">
         <button class="song-link" type="button" data-song-id="${escapeHtml(track.song_id)}">${escapeHtml(track.title || `Song ${track.song_id}`)}</button>
         <div class="detail-mini-meta">${escapeHtml(trackInfo || '-')}</div>
+        </div>${renderLinkedSongAudio(track.audio)}
       </div>
     `;
   }).join('');
@@ -4726,9 +4735,10 @@ function renderArtistSongSection(songs) {
       .filter((value) => value && value !== '-')
       .join(' · ');
     return `
-      <div class="detail-mini-card">
+      <div class="detail-mini-card detail-song-card"><div class="detail-song-info">
         <button class="song-link" type="button" data-song-id="${escapeHtml(song.song_id)}">${escapeHtml(song.title || `Song ${song.song_id}`)}</button>
         <div class="detail-mini-meta">${escapeHtml(metadata || '-')}</div>
+        </div>${renderLinkedSongAudio(song.audio)}
       </div>
     `;
   }).join('');
@@ -4812,8 +4822,8 @@ function renderDetailHeader(table, detail) {
   if (!['album', 'artist', 'song', 'entry'].includes(table)) {
     return '';
   }
-  const mergeButton = table === 'artist'
-    ? renderIconButton('merge-artist', 'Merge artist').replace('data-preview-merge-artist', `data-merge-artist="${escapeHtml(detail.id)}"`)
+  const mergeButton = ['artist', 'album'].includes(table)
+    ? renderIconButton(`merge-${table}`, `Merge ${table}`).replace(`data-preview-merge-${table}`, `data-merge-${table}="${escapeHtml(detail.id)}"`)
     : '';
   return `
     <div class="detail-panel-header">
@@ -5319,71 +5329,7 @@ function renderArtistRelationRows(relations) {
 }
 
 function renderArtistMergePreview(preview) {
-  if (!preview) {
-    return '';
-  }
-
-  const albumRows = preview.references?.albums || [];
-  const songRows = preview.references?.songs || [];
-  const deletedTableRows = preview.deletedTables || Object.entries(preview.deletedSourceRows || {}).map(([tableName, rowCount]) => ({
-    tableName,
-    rowCount
-  }));
-  const authorityRows = (preview.authorities?.rows || []).slice(0, 12).map((row) => `
-    <li>${escapeHtml(row.action === 'move' ? 'Move' : 'Skip duplicate')}: ${escapeHtml(row.authority)} ${escapeHtml(row.code)}</li>
-  `).join('');
-  const aliasRows = (preview.aliases?.rows || []).slice(0, 12).map((row) => `
-    <li>${escapeHtml(row.action === 'add' ? 'Add' : 'Skip duplicate')}: ${escapeHtml(row.alias || '-')} <span class="detail-empty-text">from ${escapeHtml(row.source)}</span></li>
-  `).join('');
-  const albumList = albumRows.map((row) => `
-    <li>${escapeHtml(row.title || `Album ${row.albumId}`)} <span class="detail-empty-text">album ${escapeHtml(row.albumId)} · order ${escapeHtml(row.displayOrder)}</span></li>
-  `).join('');
-  const songList = songRows.map((row) => `
-    <li>${escapeHtml(row.title || `Song ${row.songId}`)} <span class="detail-empty-text">song ${escapeHtml(row.songId)} · order ${escapeHtml(row.displayOrder)} · display "${escapeHtml(row.oldDisplayTitle || '-')}" -> "${escapeHtml(row.newDisplayTitle || '')}"</span></li>
-  `).join('');
-  const deleteRows = deletedTableRows.map((row) => `
-    <li>${escapeHtml(row.tableName)}: ${escapeHtml(row.rowCount)} row(s)</li>
-  `).join('');
-
-  return `
-    <section class="preview-section preview-blocking" data-artist-merge-preview>
-      <h3>Merge Preview</h3>
-      <div class="preview-status preview-status-danger">
-        Artist ${escapeHtml(preview.sourceArtist?.id)} (${escapeHtml(preview.sourceArtist?.title)}) will be merged into artist ${escapeHtml(preview.targetArtist?.id)} (${escapeHtml(preview.targetArtist?.title)}).
-      </div>
-      <div class="detail-mini-card">
-        <div class="detail-mini-title">References</div>
-        <div class="detail-mini-meta">${escapeHtml(`${preview.references?.albumArtistRowsUpdated || 0} album artist row(s), ${preview.references?.songArtistRowsUpdated || 0} song artist row(s)`)}</div>
-        <div class="detail-mini-meta">${escapeHtml(`Song display title becomes "${preview.references?.songDisplayTitle || ''}"`)}</div>
-      </div>
-      <details class="detail-expand">
-        <summary><span>${escapeHtml(`Changed Albums (${albumRows.length})`)}</span></summary>
-        ${albumList ? `<ul>${albumList}</ul>` : '<p class="detail-empty-text">No album artist rows will change.</p>'}
-      </details>
-      <details class="detail-expand">
-        <summary><span>${escapeHtml(`Changed Songs (${songRows.length})`)}</span></summary>
-        ${songList ? `<ul>${songList}</ul>` : '<p class="detail-empty-text">No song artist rows will change.</p>'}
-      </details>
-      <div class="detail-mini-card">
-        <div class="detail-mini-title">Relations</div>
-        <div class="detail-mini-meta">${escapeHtml(`${preview.relations?.updated || 0} update(s), ${preview.relations?.deleted || 0} duplicate/self relation delete(s)`)}</div>
-      </div>
-      <div class="detail-mini-card">
-        <div class="detail-mini-title">Authorities</div>
-        <div class="detail-mini-meta">${escapeHtml(`${preview.authorities?.moved || 0} move(s), ${preview.authorities?.skipped || 0} duplicate skip(s)`)}</div>
-        ${authorityRows ? `<ul>${authorityRows}</ul>` : ''}
-      </div>
-      <div class="detail-mini-card">
-        <div class="detail-mini-title">Aliases</div>
-        <div class="detail-mini-meta">${escapeHtml(`${preview.aliases?.inserted || 0} add(s), ${preview.aliases?.skipped || 0} duplicate skip(s)`)}</div>
-        ${aliasRows ? `<ul>${aliasRows}</ul>` : ''}
-      </div>
-      <div class="detail-mini-card">
-        <div class="detail-mini-title">Delete Targets</div>
-        ${deleteRows ? `<ul>${deleteRows}</ul>` : '<div class="detail-mini-meta">No source rows will be deleted.</div>'}
-      </div>
-    </section>
-  `;
+  return renderArtistMergeDetails(preview);
 }
 
 function renderArtistMergeControls(detail) {
@@ -5415,7 +5361,7 @@ function getArtistMergeStatus(detail, errors = []) {
   if (!Number.isInteger(targetArtistId) || targetArtistId <= 0) {
     return {
       tone: 'pending',
-      message: 'Enter or search for the target artist to merge into.'
+      message: 'Run Preview Merge to review the exact changes before completing.'
     };
   }
   if (!detail.mergePreview) {
@@ -5521,6 +5467,7 @@ function renderArtistEditForm(detail, errors = []) {
       <h3>Alias</h3>
       ${renderAliasEditor(detail.aliases)}
     </section>
+    ${renderArtistCountryEditor(detail)}
     <section class="preview-section">
       <h3>Artist Tag</h3>
       ${renderFlagDropdown(flagLabels.artist_tag, detail.artistTag ?? detail.artist_tag ?? 0, 'data-edit-artist-tag')}
@@ -5781,6 +5728,7 @@ function collectTableEditPlan(table, content, detail) {
       ...common,
       artistTag: collectFlagValue(content.querySelector('[data-edit-artist-tag]')),
       aliases: collectAliasList(content.querySelector('[data-alias-list]')),
+      countries: collectArtistCountries(content),
       artwork: getElementValue(content, '[data-edit-artwork]', ''),
       editableRelations: relations,
       relations
@@ -5841,6 +5789,9 @@ function getTableEditValidationErrors(table, plan) {
     ...getTitleValidationErrors(plan.titles, `${table} title`, { required: true })
   ];
   if (table === 'artist') {
+    for (const country of plan.countries || []) {
+      if (![0, 1].includes(country.relation) || !/^[A-Z]{2}$/.test(country.countryCode)) errors.push('Choose a location type and country for every Location row.');
+    }
     for (const relation of plan.relations || []) {
       if (!Number.isInteger(Number(relation.refArtistId)) || Number(relation.refArtistId) <= 0) {
         errors.push('Artist relations contains a missing or invalid artist ID.');
@@ -6158,7 +6109,9 @@ async function showTableEditModal(table, detail) {
         if (!result || !row?.isConnected) {
           return;
         }
-        if (lastReferenceSearch.type === 'artist') {
+        if (lastReferenceSearch.type === 'country') {
+          row.querySelector('[data-country-code]').value = result.id;
+        } else if (lastReferenceSearch.type === 'artist') {
           const input = row.querySelector('[data-reference-artist-id], [data-relation-artist-id], [data-merge-target-artist-id]');
           if (input) {
             input.value = result.id;
@@ -6208,8 +6161,8 @@ async function showTableEditModal(table, detail) {
       workingDetail = collectTableEditPlan(table, content, workingDetail);
       if (button.matches('[data-preview-search]')) {
         const type = button.dataset.previewSearch;
-        const row = button.closest('[data-reference-artist-row], [data-reference-album-row], [data-album-track-row], [data-artist-relation-row], [data-artist-merge-row], [data-entry-group-row], [data-entry-mapping-row]');
-        if (!row || !['artist', 'album', 'song', 'entry-group'].includes(type)) {
+        const row = button.closest('[data-country-row], [data-reference-artist-row], [data-reference-album-row], [data-album-track-row], [data-artist-relation-row], [data-artist-merge-row], [data-entry-group-row], [data-entry-mapping-row]');
+        if (!row || !['country', 'artist', 'album', 'song', 'entry-group'].includes(type)) {
           return;
         }
         lastReferenceSearch = {
@@ -6221,7 +6174,12 @@ async function showTableEditModal(table, detail) {
         return;
       }
 
-      if (button.matches('[data-preview-add-title]')) {
+      if (button.matches('[data-add-country]')) {
+        workingDetail.countries.push({ countryCode: '' });
+      } else if (button.matches('[data-remove-country]')) {
+        button.closest('[data-country-row]').remove();
+        workingDetail = collectTableEditPlan(table, content, workingDetail);
+      } else if (button.matches('[data-preview-add-title]')) {
         addTableEditRow(table, workingDetail, 'title');
       } else if (button.matches('[data-preview-remove-title]')) {
         button.closest('.preview-title-row')?.remove();
@@ -6372,8 +6330,8 @@ async function showArtistMergeModal(detail) {
   const render = () => {
     modal.dataset.mergeArtist = String(detail.id);
     clipboardActions?.classList.add('hidden');
-    title.textContent = 'Merge Artist';
-    kicker.textContent = `artist ${detail.id}`;
+    title.textContent = `Artist ${detail.id}`;
+    kicker.textContent = 'Merge Artist';
     content.innerHTML = `
       <div class="song-preview-layout">
         <div class="song-preview-main">
@@ -6739,8 +6697,10 @@ async function showTableDetail(table, id) {
       ${renderAlbumTrackSection(detail.tracks)}
     `;
     bindTableEditButton(detail);
+    bindAlbumMergeButton(detail);
     bindArtistLinks();
     bindSongLinks();
+    bindDetailAudioPlayer();
     return;
   }
 
@@ -6751,6 +6711,7 @@ async function showTableDetail(table, id) {
       ${renderSingleItem('ID', detail.id)}
       ${renderSingleItem('Titles', renderExpandedTitles(detail.titles), { html: true })}
       ${renderSingleItem('Alias', renderAliasList(detail.aliases))}
+      ${renderSingleItem('Location', renderArtistLocations(detail.countries), { html: true })}
       ${renderSingleItem('Artist Tag', formatTableCellValue('artist_tag', detail.artistTag ?? 0))}
       ${renderSingleItem('Authority', renderAuthorityList(detail.authorities, 'artist'), { html: true })}
       ${renderSingleItem('Updated At', formatDate(detail.updatedAt))}
@@ -6762,10 +6723,12 @@ async function showTableDetail(table, id) {
       ${renderArtistRelationSection(detail.relations)}
     `;
     bindTableEditButton(detail);
+    bindCountryLinks();
     bindArtistMergeButton(detail);
     bindArtistLinks();
     bindAlbumLinks();
     bindSongLinks();
+    bindDetailAudioPlayer();
     return;
   }
 
@@ -7143,7 +7106,7 @@ function showEntryGroupDetail(row) {
     ${renderDetailSection('Issues')}
     ${renderEntryGroupIssues(row.issues)}
     ${renderDetailSection('Metadata')}
-    ${renderSingleItem('Canonical Song ID', row.canonicalSongId)}
+    ${renderSingleItem('Canonical Song ID', renderSongLink(row.canonicalSongId, String(row.canonicalSongId)), { html: true })}
     ${renderSingleItem('Canonical Title', row.songTitle || '-')}
     ${renderSingleItem('Canonical Artist', Array.isArray(row.songArtists) && row.songArtists.length ? row.songArtists.join(', ') : '-')}
     ${renderSingleItem('Canonical Album', row.songAlbum || '-')}
@@ -7158,6 +7121,7 @@ function showEntryGroupDetail(row) {
   $('group-entries-edit').addEventListener('click', () => openGroupEntriesEditor(row));
   bindEntryGroupIssueLinks();
   bindEntryLinks();
+  bindSongLinks();
   updateGroupSelectionUi();
 }
 

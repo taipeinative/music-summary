@@ -7,8 +7,11 @@ const PortalModel = require('../public/js/portal-model');
 
 test('Automatic metadata uses the connected operator and Manager reason conventions for every write', () => {
   const cases = [
+    ['POST', '/countries', 'country create'],
+    ['PATCH', '/countries/TW', 'country edit'],
     ['POST', '/artists', 'artist create'],
     ['POST', '/artists/1/merge', 'artist merge'],
+    ['POST', '/albums/1/merge', 'album merge'],
     ...['albums', 'artists', 'songs', 'entries'].map((resource) => ['PATCH', `/${resource}/1`, 'table edit']),
     ['PUT', '/entry-groups/1/entries', 'entry group membership update'],
     ['PATCH', '/mappings/1/2/status', 'status update'],
@@ -54,6 +57,8 @@ test('Request wrapper skips the metadata dialog only when enabled, retaining pre
   assert.equal(prompts, 0);
   assert.equal(JSON.parse(sent.at(-1).options.body).changedBy, undefined);
   context.portalPreferences.autoEditMetadata = false;
+  await call('/api/v1/albums/1/merge', 'POST', { dryRun: true, targetAlbumId: 2 });
+  assert.equal(prompts, 0);
   await call('/api/v1/artists/1/merge', 'POST', { dryRun: true, targetArtistId: 2 });
   assert.equal(prompts, 0);
   await call('/api/v1/songs/1', 'PATCH');

@@ -1,11 +1,11 @@
 const { spawn } = require('node:child_process');
 const readline = require('node:readline');
 const path = require('node:path');
-const fs = require('node:fs');
+const { resolvePythonExecutable } = require('./python-runtime');
+const { touchEntityTimestamps } = require('./entity-timestamps');
 
 async function pythonTransaction(config, metadata, callback) {
-  const localPython = path.join(__dirname, '../.venv/Scripts/python.exe');
-  const executable = process.env.LIBRARY_PORTAL_PYTHON || process.env.LIBRARY_MANAGER_PYTHON || (fs.existsSync(localPython) ? localPython : 'python');
+  const executable = await resolvePythonExecutable();
   const child = spawn(executable, ['-u', path.join(__dirname, 'python-worker.py')], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   let pending = null;
   let stderr = '';
@@ -13,7 +13,12 @@ async function pythonTransaction(config, metadata, callback) {
   child.stderr.on('data', (data) => { stderr = (stderr + data).slice(-8000); });
   const reject = (error) => { ended = error; if (pending) { pending.reject(error); pending = null; } };
   child.on('error', reject);
-  child.on('exit', (code) => reject(new Error(`Python worker exited (${code}). ${stderr}`)));
+  child.on('exit', (code) => {
+    const hint = /No module named ['"]psycopg['"]/.test(stderr)
+      ? `Python (${executable}) is missing psycopg. Set LIBRARY_PORTAL_PYTHON to the project's Python environment with psycopg installed. `
+      : '';
+    reject(new Error(`${hint}Python worker exited (${code}). ${stderr}`));
+  });
   readline.createInterface({ input: child.stdout }).on('line', (line) => {
     try {
       const response = JSON.parse(line);
@@ -34,6 +39,7 @@ async function pythonTransaction(config, metadata, callback) {
     await send({ command: 'begin', config, metadata });
     const client = { query: (sql, params = []) => send({ command: 'query', sql, params }), confirm: (mappings) => send({ command: 'confirm', mappings }) };
     const result = await callback(client);
+    await touchEntityTimestamps(client);
     await send({ command: 'commit' });
     return result;
   } catch (error) {

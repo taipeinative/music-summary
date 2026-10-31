@@ -113,6 +113,19 @@ ARTIST_AUTHORITIES_TABLE = """--sql
     );
 """
 
+ARTIST_COUNTRIES_TABLE = '''--sql
+    CREATE TABLE IF NOT EXISTS artist_countries
+    (
+        artist_id integer NOT NULL,
+        country_code text NOT NULL,
+        relation smallint NOT NULL,
+        PRIMARY KEY (artist_id, relation, country_code),
+        FOREIGN KEY (artist_id) REFERENCES artists(artist_id),
+        FOREIGN KEY (country_code) REFERENCES countries(country_code),
+        CHECK (relation IN (0, 1))
+    );
+'''
+
 ARTIST_RELATIONS_TABLE = """--sql
     CREATE TABLE IF NOT EXISTS artist_relations
     (
@@ -155,6 +168,33 @@ CHANGE_LOG_TABLE = """--sql
         reason text
     );
 """
+
+COUNTRIES_TABLE = '''--sql
+    CREATE TABLE IF NOT EXISTS countries
+    (
+        country_code text NOT NULL,
+        PRIMARY KEY (country_code),
+        CHECK (country_code ~ '^[A-Z]{2}$')
+    );
+'''
+
+COUNTRY_TITLES_TABLE = '''--sql
+    CREATE TABLE IF NOT EXISTS country_titles
+    (
+        country_code text NOT NULL,
+        fallback boolean NOT NULL DEFAULT false,
+        locale integer NOT NULL DEFAULT 1,
+        normalized_title text NOT NULL,
+        title text NOT NULL,
+        UNIQUE (country_code, locale),
+        FOREIGN KEY (country_code) REFERENCES countries(country_code),
+        CHECK (btrim(title) <> '')
+    );
+
+    CREATE UNIQUE INDEX IF NOT EXISTS unique_primary_country_title
+    ON country_titles(country_code)
+    WHERE fallback = true;
+'''
 
 ENTRIES_TABLE = """--sql
     CREATE TABLE IF NOT EXISTS entries

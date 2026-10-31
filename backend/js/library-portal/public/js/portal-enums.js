@@ -77,6 +77,13 @@ globalThis.PortalEnums = {
     "incoming": "Incoming",
     "pending": "Pending"
   },
+  "groupStatus": {
+    "CONFIRMED": "Confirmed",
+    "PENDING": "Pending",
+    "REJECTED": "Rejected",
+    "MAPPED": "Mapped",
+    "UNMAPPED": "Unmapped"
+  },
   "mappingStatus": {
     "PENDING": "Pending",
     "CONFIRMED": "Confirmed",

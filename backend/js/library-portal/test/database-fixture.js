@@ -18,8 +18,8 @@ async function createFixture() {
   }
   try {
     const source = fs.readFileSync(path.resolve(__dirname, '../../../py/music_db/schema.py'), 'utf8');
-    const ddl = Object.fromEntries([...source.matchAll(/^(\w+) = """([\s\S]*?)"""/gm)].map((m) => [m[1], m[2]]));
-    const first = ['ALBUMS_TABLE', 'ARTISTS_TABLE', 'SONGS_TABLE', 'SOURCES_TABLE', 'ENTRIES_TABLE', 'ENTRY_ISSUES_TABLE', 'ENTRY_GROUP_TABLE'];
+    const ddl = Object.fromEntries([...source.matchAll(/^(\w+) = ('''|""")([\s\S]*?)\2/gm)].map((m) => [m[1], m[3]]));
+    const first = ['ALBUMS_TABLE', 'ARTISTS_TABLE', 'COUNTRIES_TABLE', 'SONGS_TABLE', 'SOURCES_TABLE', 'ENTRIES_TABLE', 'ENTRY_ISSUES_TABLE', 'ENTRY_GROUP_TABLE'];
     for (const key of [...first, ...Object.keys(ddl).filter((k) => !first.includes(k) && !k.endsWith('_OVERVIEW')), ...Object.keys(ddl).filter((k) => k.endsWith('_OVERVIEW'))]) await pool.query(ddl[key]);
     await pool.query(`INSERT INTO artists(artist_tag) SELECT 3 FROM generate_series(1,3);
       INSERT INTO artist_titles(artist_id,locale,title,normalized_title,fallback) VALUES (1,1,'A','a',true),(2,1,'C','c',true),(3,1,'B','b',true),(1,2,'English A','english a',false),(1,32768,'繁體藝人','繁體藝人',false);

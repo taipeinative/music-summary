@@ -1,5 +1,6 @@
 (function (root) {
-  const modes = { albums: ['locale', 'type', 'year'], artists: ['locale', 'tag'], songs: ['genre', 'locale', 'vocal', 'year'] };
+  const countryGroups = { based_in: 'Based in', country_from: 'From', location: 'Location' };
+  const modes = { albums: ['locale', 'type', 'year'], artists: ['locale', 'tag', ...Object.keys(countryGroups)], songs: ['genre', 'locale', 'vocal', 'media', 'year'] };
   const node = (key, label, bit = 0, children = []) => ({ key, label, bit: String(bit), children });
   const genreTree = [
     node('classical', 'Classical', 1), node('country', 'Country', 2),
@@ -30,18 +31,28 @@
   ].map(([key, label, codes]) => ({ key, label, codes, depth: 0 }));
   const catalog = {
     genre: genres, locale: locales,
+    media: [
+      { key: 'anime', label: 'Anime', mask: '1', depth: 0 },
+      { key: 'drama', label: 'Drama', mask: '2', depth: 0 },
+      { key: 'game', label: 'Game', mask: '8188', depth: 0 },
+      ...['Arcaea', 'Cities: Skylines', 'Cytus', 'Dancing Line', 'Deemo', "Friday Night Funkin'", 'Lanota', 'Phigros', 'Rotaeno', 'Voez']
+        .map((label, i) => ({ key: `game-${i}`, label, mask: String(8 * 2 ** i), depth: 1 }))
+    ],
     tag: ['No Tag', 'AI', 'Synthesizer', 'VTuber'].map((label, i) => ({ key: String([0, 1, 2, 4][i]), label, depth: 0 })),
     type: ['Single', 'EP', 'Album', 'Compilation'].map((label, i) => ({ key: String(i), label, depth: 0 })),
     vocal: ['Acoustic', 'Female', 'Male', 'Duet', 'Unknown'].map((label, i) => ({ key: String(i), label, depth: 0 }))
   };
   function groups(groupBy, counts) {
+    if (Object.hasOwn(countryGroups, groupBy)) return [...counts].map(([key, total]) => ({ key, total, label: key === 'unknown' ? 'Unknown' : key, depth: 0 }))
+      .sort((a, b) => a.key === b.key ? 0 : a.key === 'unknown' ? 1 : b.key === 'unknown' ? -1 : a.key.localeCompare(b.key));
     if (groupBy !== 'year') return catalog[groupBy].filter((group) => counts.has(group.key)).map((group) => ({ ...group, total: counts.get(group.key) }));
     return [...counts].map(([key, total]) => {
       const [kind, value] = key.split(':');
       return { key, total, label: kind === 'decade' ? `${value}s` : kind === 'year' ? value : 'Unknown', depth: kind === 'year' ? 1 : 0, year: Number(value) || 0, kind };
     }).sort((a, b) => Math.floor(b.year / 10) - Math.floor(a.year / 10) || (a.kind === 'decade' ? -1 : b.kind === 'decade' ? 1 : b.year - a.year));
   }
-  const api = { modes, catalog, groups };
+  const sortFields = (typeof module !== 'undefined' ? require('./portal-model') : root.PortalModel).sortFields;
+  const api = { modes, catalog, groups, sortFields, countryGroups };
   if (typeof module !== 'undefined') module.exports = api;
   else root.PortalGallery = api;
 })(globalThis);

@@ -3,10 +3,14 @@ const cors = require('cors');
 const express = require('express');
 const { EnvFileStore } = require('./src/env-file-store');
 const { LibraryDatabase } = require('./src/library-database');
+const { albumMergePlan, mergeAlbums } = require('./src/album-merge');
+const { artistMergeDisplay } = require('./src/merge-display');
+const { entrySongSource, authorityCodes } = require('./src/entry-song-source');
 
 const { auditContext, requireAudit } = require('./src/audit');
 const { pythonTransaction } = require('./src/python-client');
 const { registerPortal, titleOrder } = require('./src/portal-api');
+const { syncArtistCountries } = require('./src/countries');
 const app = express();
 const port = Number(process.env.PORT || 3001);
 const envPath = process.env.LIBRARY_PORTAL_ENV || path.join(__dirname, '.env.local');
@@ -1017,9 +1021,7 @@ function normalizePlanAlbumRows(rows, errors) {
     const trackCount = Number(row?.trackCount ?? row?.track_count);
     const releaseDate = row?.releaseDate ? String(row.releaseDate).slice(0, 10) : null;
     const albumType = row?.albumType ?? null;
-    const artists = getAlbumTypeValue(albumType) === 3
-      ? []
-      : normalizePlanArtistRows(row?.artists, errors, `Album ${albumId} artists`, { allowSongArtistReference: true });
+    const artists = normalizePlanArtistRows(row?.artists, errors, `Album ${albumId} artists`, { allowSongArtistReference: true });
 
     albums.push({
       albumId: Number.isInteger(albumId) && albumId > 0 ? albumId : null,
@@ -1030,6 +1032,7 @@ function normalizePlanAlbumRows(rows, errors) {
       albumType,
       artwork: row?.artwork ?? null,
       releaseDate: /^\d{4}-\d{2}-\d{2}$/.test(releaseDate || '') ? releaseDate : null,
+      releaseDateProvided: Object.hasOwn(row, 'releaseDate'),
       discNumber: Number.isInteger(discNumber) && discNumber > 0 ? discNumber : 1,
       discCount: Number.isInteger(discCount) && discCount > 0 ? discCount : null,
       trackNumber: Number.isInteger(trackNumber) && trackNumber > 0 ? trackNumber : null,
@@ -1107,6 +1110,7 @@ function normalizeArtistEditPlan(input, artistId) {
     aliases: Array.isArray(source.aliases) ? source.aliases.map((alias) => String(alias).trim()).filter(Boolean) : [],
     authorities: normalizePlanAuthorityRows(source.authorities),
     relations: normalizePlanArtistRelationRows(source.relations ?? source.editableRelations, artistId, errors),
+    countries: source.countries,
     errors
   };
   if (!plan.titles.length) {
@@ -1405,7 +1409,7 @@ function buildSongTitlePlan(entries, warnings, errors) {
   return titleRows;
 }
 
-function buildEntryGroupSongPlan(groupRow, entryRows, artistRows, albumRows) {
+function buildEntryGroupSongPlan(groupRow, entryRows, artistRows, albumRows, namedArtistRows = new Map()) {
   const warnings = [];
   const errors = [];
   const entries = entryRows.map((entry) => ({
@@ -1429,8 +1433,8 @@ function buildEntryGroupSongPlan(groupRow, entryRows, artistRows, albumRows) {
   for (const entry of entries) {
     const rawJson = entry.raw_json;
     const song = getFirstSong(rawJson);
-    const songId = getRawIdValue(song, ['id']);
-    const isrc = getRawIdValue(song, ['isrc']);
+    const songIds = authorityCodes(song.id);
+    const isrcs = authorityCodes(song.isrc);
     const albumId = getRawIdValue(song, ['albumID', 'albumId', 'album_id']);
     const album = getFirstAlbum(rawJson, albumId);
     const discNumber = Number(song.discNumber || song.disc_number || 1);
@@ -1442,10 +1446,10 @@ function buildEntryGroupSongPlan(groupRow, entryRows, artistRows, albumRows) {
       song.release_date
     ]);
 
-    if (songId) {
+    for (const songId of songIds) {
       pushUniqueByKey(authorities, { authority: 1, authorityLabel: DB_AUTHORITY_LABELS[1], code: songId }, (item) => `${item.authority}:${item.code}`);
     }
-    if (isrc) {
+    for (const isrc of isrcs) {
       pushUniqueByKey(authorities, { authority: 0, authorityLabel: DB_AUTHORITY_LABELS[0], code: isrc }, (item) => `${item.authority}:${item.code}`);
     }
 
@@ -1513,7 +1517,26 @@ function buildEntryGroupSongPlan(groupRow, entryRows, artistRows, albumRows) {
     };
   });
 
-  const missingArtists = artists.filter((artist) => !artist.artistId);
+  for (const entry of entries) for (const name of entry.namedArtists || []) {
+    const row = namedArtistRows.get(name);
+    pushUniqueByKey(artists, {
+      authorityCode: null,
+      artistId: row ? toInt(row.artist_id) : null,
+      artistTag: Number(row?.artist_tag || 0),
+      metadataLoaded: Boolean(row),
+      role: 0,
+      title: row?.title || name,
+      titles: row ? normalizeTitleRows(row.titles) : [{ locale: 1, localeLabel: 'und', title: name, normalizedTitle: normalizeTitleForDb(name), fallback: true }],
+      aliases: row?.aliases || [],
+      artwork: row?.artwork || null,
+      authorities: getPreviewAuthorityRows(row?.authorities || [])
+    }, (artist) => artist.artistId ? `id:${artist.artistId}` : `name:${artist.title.toLowerCase()}`);
+  }
+
+  const missingArtists = artists.filter((artist) => !artist.artistId && artist.authorityCode);
+  if (artists.some((artist) => !artist.artistId && !artist.authorityCode)) {
+    errors.push('Song artists contains a missing or invalid artist ID. Select an existing artist or enable Create artist.');
+  }
   const missingAlbums = albums.filter((album) => !album.albumId);
   if (missingArtists.length) {
     errors.push(`Referenced artist authority was not found: ${missingArtists.map((artist) => artist.authorityCode).join(', ')}`);
@@ -1972,10 +1995,12 @@ async function loadEntryGroupForSongPlan(client, groupId, { lock = false } = {})
       e.raw_artist,
       e.raw_album,
       e.raw_duration,
-      e.raw_json
+      e.raw_json,
+      src.source_type
     FROM entry_group_entries ege
     JOIN entries e
       ON e.entry_id = ege.entry_id
+    JOIN sources src ON src.source_id = e.source_id
     WHERE ege.group_id = $1
     ORDER BY e.entry_id
   `, [groupId]);
@@ -1986,28 +2011,28 @@ async function loadEntryGroupForSongPlan(client, groupId, { lock = false } = {})
   };
 }
 
-async function loadArtistAuthorityRows(client, authorityCodes) {
-  if (!authorityCodes.length) {
+async function loadArtistAuthorityRows(client, authorityCodes, artistIds = []) {
+  if (!authorityCodes.length && !artistIds.length) {
     return new Map();
   }
 
   const rows = await client.query(`
     SELECT
       aa.authority_code,
-      aa.artist_id,
+      a.artist_id,
       a.artist_tag,
       a.artwork,
       COALESCE(primary_title.title, aa.authority_code) AS title,
       COALESCE(titles.titles, '[]'::jsonb) AS titles,
       COALESCE(aliases.aliases, '[]'::jsonb) AS aliases,
       COALESCE(authorities.authorities, '[]'::jsonb) AS authorities
-    FROM artist_authorities aa
-    JOIN artists a
-      ON a.artist_id = aa.artist_id
+    FROM artists a
+    LEFT JOIN artist_authorities aa
+      ON a.artist_id = aa.artist_id AND aa.authority = 1
     LEFT JOIN LATERAL (
       SELECT title
       FROM artist_titles
-      WHERE artist_id = aa.artist_id
+      WHERE artist_id = a.artist_id
       ORDER BY ${titleDisplayOrderSql()}
       LIMIT 1
     ) primary_title ON TRUE
@@ -2017,12 +2042,12 @@ async function loadArtistAuthorityRows(client, authorityCodes) {
         ORDER BY ${titleDisplayOrderSql()}
       ) AS titles
       FROM artist_titles
-      WHERE artist_id = aa.artist_id
+      WHERE artist_id = a.artist_id
     ) titles ON TRUE
     LEFT JOIN LATERAL (
       SELECT jsonb_agg(alias ORDER BY alias) AS aliases
       FROM artist_alias
-      WHERE artist_id = aa.artist_id
+      WHERE artist_id = a.artist_id
     ) aliases ON TRUE
     LEFT JOIN LATERAL (
       SELECT jsonb_agg(
@@ -2030,13 +2055,29 @@ async function loadArtistAuthorityRows(client, authorityCodes) {
         ORDER BY authority, authority_code
       ) AS authorities
       FROM artist_authorities
-      WHERE artist_id = aa.artist_id
+      WHERE artist_id = a.artist_id
     ) authorities ON TRUE
-    WHERE aa.authority = 1
-      AND aa.authority_code = ANY($1::text[])
-  `, [authorityCodes]);
+    WHERE aa.authority_code = ANY($1::text[]) OR a.artist_id = ANY($2::int[])
+  `, [authorityCodes, artistIds]);
 
-  return new Map(rows.rows.map((row) => [String(row.authority_code), row]));
+  return new Map(rows.rows.flatMap((row) => [
+    [`id:${row.artist_id}`, row],
+    ...(row.authority_code ? [[String(row.authority_code), row]] : [])
+  ]));
+}
+
+async function findUniqueArtistNames(client, names) {
+  if (!names.length) return new Map();
+  const result = await client.query(`
+    SELECT requested.name, array_agg(DISTINCT candidate.artist_id) AS ids
+    FROM unnest($1::text[]) requested(name)
+    JOIN LATERAL (
+      SELECT artist_id FROM artist_titles WHERE lower(btrim(title)) = lower(requested.name)
+      UNION
+      SELECT artist_id FROM artist_alias WHERE lower(btrim(alias)) = lower(requested.name)
+    ) candidate ON TRUE
+    GROUP BY requested.name`, [names]);
+  return new Map(result.rows.filter((row) => row.ids.length === 1).map((row) => [row.name, row.ids[0]]));
 }
 
 async function loadAlbumAuthorityRows(client, authorityCodes) {
@@ -2165,11 +2206,15 @@ function collectReferencedAuthorityCodes(entryRows) {
 }
 
 async function buildEntryGroupSongPreview(client, groupId, options = {}) {
-  const { groupRow, entryRows } = await loadEntryGroupForSongPlan(client, groupId, options);
+  const { groupRow, entryRows: sourceEntries } = await loadEntryGroupForSongPlan(client, groupId, options);
+  const entryRows = sourceEntries.map(entrySongSource);
   const { artistCodes, albumCodes } = collectReferencedAuthorityCodes(entryRows);
-  const artistRows = await loadArtistAuthorityRows(client, artistCodes);
+  const names = [...new Set(entryRows.flatMap((entry) => entry.namedArtists || []))];
+  const namedIds = await findUniqueArtistNames(client, names);
+  const artistRows = await loadArtistAuthorityRows(client, artistCodes, [...new Set(namedIds.values())]);
+  const namedArtistRows = new Map([...namedIds].map(([name, id]) => [name, artistRows.get(`id:${id}`)]));
   const albumRows = await loadAlbumAuthorityRows(client, albumCodes);
-  const preview = buildEntryGroupSongPlan(groupRow, entryRows, artistRows, albumRows);
+  const preview = buildEntryGroupSongPlan(groupRow, entryRows, artistRows, albumRows, namedArtistRows);
 
   if (!preview.existingSongId && preview.song.authorities.length) {
     const params = [];
@@ -2521,7 +2566,7 @@ async function syncTitleRows(client, { tableName, idColumn, id, titles, changedB
   }
 }
 
-async function syncAuthorityRows(client, { tableName, idColumn, id, authorities, changedBy, reason }) {
+async function syncAuthorityRows(client, { tableName, idColumn, id, authorities, changedBy, reason, replace = true }) {
   const oldRows = await client.query(`
     SELECT ${idColumn}, authority, authority_code
     FROM ${tableName}
@@ -2530,7 +2575,7 @@ async function syncAuthorityRows(client, { tableName, idColumn, id, authorities,
   `, [id]);
   const nextKeys = new Set(authorities.map((authority) => `${authority.authority}:${authority.code}`));
 
-  for (const oldRow of oldRows.rows.filter((row) => !nextKeys.has(`${row.authority}:${row.authority_code}`))) {
+  for (const oldRow of oldRows.rows.filter((row) => replace && !nextKeys.has(`${row.authority}:${row.authority_code}`))) {
     await client.query(`
       DELETE FROM ${tableName}
       WHERE ${idColumn} = $1
@@ -3093,7 +3138,28 @@ async function syncExistingArtistMetadataFromPlan(client, artist, { changedBy, r
 }
 
 async function insertAlbumFromPlan(client, album, { changedBy, reason }) {
-  if (!album.createMissing || album.albumId) {
+  if (album.albumId) {
+    // Only update fields supplied by the editor; ID/authority-only references
+    // must not erase existing metadata with normalization defaults.
+    if (album.titles?.length) await syncTitleRows(client, {
+      tableName: 'album_titles', idColumn: 'album_id', id: album.albumId,
+      titles: album.titles, changedBy, reason
+    });
+    if (album.releaseDateProvided ?? Object.hasOwn(album, 'releaseDate')) {
+      await client.query(`
+        UPDATE albums SET release_date = $2, updated_at = now()
+        WHERE album_id = $1 AND release_date IS DISTINCT FROM $2::date
+      `, [album.albumId, album.releaseDate || null]);
+    }
+    // Song plans may contain only part of an existing album's metadata.
+    // Add supplied codes without deleting authorities omitted from the plan.
+    if (album.authorities?.length) await syncAuthorityRows(client, {
+      tableName: 'album_authorities', idColumn: 'album_id', id: album.albumId,
+      authorities: album.authorities, changedBy, reason, replace: false
+    });
+    return album.albumId;
+  }
+  if (!album.createMissing) {
     return album.albumId;
   }
   if (!album.titles.length) {
@@ -3155,6 +3221,9 @@ async function ensurePlanReferences(client, plan, { changedBy, reason }) {
   }
 
   for (const album of plan.song.albums) {
+    const newAlbumArtists = album.albumId
+      ? album.artists.filter((artist) => !artist.artistId && artist.createMissing)
+      : [];
     for (const artist of album.artists) {
       if (Number.isInteger(artist.songArtistIndex) && artist.songArtistIndex >= 0) {
         const songArtist = plan.song.artists[artist.songArtistIndex];
@@ -3170,6 +3239,15 @@ async function ensurePlanReferences(client, plan, { changedBy, reason }) {
       await insertArtistFromPlan(client, artist, { changedBy, reason });
     }
     await insertAlbumFromPlan(client, album, { changedBy, reason });
+    // Existing album metadata may be partial. Append explicitly created artists
+    // without replacing its other artists or their display order.
+    for (const artist of newAlbumArtists) {
+      await client.query(`
+        INSERT INTO album_artists(album_id, artist_id, display_order)
+        SELECT $1, $2, COALESCE((SELECT max(display_order) FROM album_artists WHERE album_id = $1), 0) + 1
+        WHERE NOT EXISTS (SELECT 1 FROM album_artists WHERE album_id = $1 AND artist_id = $2)
+      `, [album.albumId, artist.artistId]);
+    }
   }
 
   for (const artist of collectExistingArtistMetadataPlans(plan)) {
@@ -3313,6 +3391,7 @@ async function updateArtistDetail(client, artistId, input, { changedBy, reason }
     reason
   });
 
+  await syncArtistCountries(client, artistId, plan.countries);
   return { type: 'artist', id: artistId };
 }
 
@@ -3348,6 +3427,7 @@ async function createArtistDetail(client, input, { changedBy, reason }) {
     reason
   });
 
+  await syncArtistCountries(client, artistId, plan.countries);
   return { type: 'artist', id: artistId };
 }
 
@@ -3407,6 +3487,31 @@ async function mergeArtistAuthorities(client, sourceArtistId, targetArtistId, { 
     moved += 1;
   }
 
+  return { moved, skipped };
+}
+
+async function mergeArtistCountries(client, sourceArtistId, targetArtistId, { changedBy, reason }) {
+  const sourceRows = await client.query(`
+    SELECT artist_id, relation, country_code FROM artist_countries
+    WHERE artist_id = $1 ORDER BY relation, country_code FOR UPDATE
+  `, [sourceArtistId]);
+  let moved = 0;
+  let skipped = 0;
+  for (const oldRow of sourceRows.rows) {
+    const inserted = await client.query(`
+      INSERT INTO artist_countries(artist_id, relation, country_code)
+      VALUES($1, $2, $3)
+      ON CONFLICT (artist_id, relation, country_code) DO NOTHING
+      RETURNING artist_id, relation, country_code
+    `, [targetArtistId, oldRow.relation, oldRow.country_code]);
+    await client.query(`
+      DELETE FROM artist_countries
+      WHERE artist_id = $1 AND relation = $2 AND country_code = $3
+    `, [sourceArtistId, oldRow.relation, oldRow.country_code]);
+
+    if (inserted.rows.length) moved += 1;
+    else skipped += 1;
+  }
   return { moved, skipped };
 }
 
@@ -3732,7 +3837,7 @@ async function getArtistMergePreview(client, sourceArtistId, targetArtistId) {
     ...targetAliasRows.rows.map((row) => row.normalized_alias)
   ].filter(Boolean));
   const aliasRows = [
-    ...sourceTitleRows.rows.map((row) => ({ value: row.title, source: 'title' })),
+    ...sourceTitleRows.rows.map((row) => ({ value: row.title, source: 'title', locale: formatDbLocaleValue(row.locale) })),
     ...sourceAliasRows.rows.map((row) => ({ value: row.alias, source: 'alias' }))
   ].map((row) => {
     const alias = String(row.value || '').trim();
@@ -3744,6 +3849,7 @@ async function getArtistMergePreview(client, sourceArtistId, targetArtistId) {
     return {
       alias,
       source: row.source,
+      locale: row.locale,
       action: duplicate ? 'skip-duplicate' : 'add'
     };
   });
@@ -3841,6 +3947,7 @@ async function getArtistMergePreview(client, sourceArtistId, targetArtistId) {
 
   return {
     dryRun: true,
+    display: await artistMergeDisplay(client, sourceArtistId, targetArtistId, aliasRows, authorityRows, titleDisplayOrderSql()),
     sourceArtist: {
       id: sourceArtistId,
       title: sourceArtist.title
@@ -3933,6 +4040,7 @@ async function mergeArtistIntoArtist(client, sourceArtistId, targetArtistId, { c
 
   const sourceFallbackTitle = await getArtistFallbackTitleForMerge(client, sourceArtistId);
   const authorityCounts = await mergeArtistAuthorities(client, sourceArtistId, targetArtistId, { changedBy, reason });
+  const countryCounts = await mergeArtistCountries(client, sourceArtistId, targetArtistId, { changedBy, reason });
   const aliasCounts = await mergeArtistNamesToTargetAliases(client, sourceArtistId, targetArtistId, { changedBy, reason });
   const relationCounts = await mergeArtistRelations(client, sourceArtistId, targetArtistId, { changedBy, reason });
   const albumArtistCount = await reassignMergeRows(client, {
@@ -4002,6 +4110,7 @@ async function mergeArtistIntoArtist(client, sourceArtistId, targetArtistId, { c
     targetArtistId,
     sourceFallbackTitle,
     authorities: authorityCounts,
+    countries: countryCounts,
     aliases: aliasCounts,
     relations: relationCounts,
     albumArtistRowsUpdated: albumArtistCount,
@@ -4573,6 +4682,7 @@ async function getAlbumDetail(albumId) {
           'title', COALESCE(song_title.title, ''),
           'disc_number', atr.disc_number,
           'track_number', atr.track_number,
+          'audio', s.audio,
           'duration', s.duration
         )
         ORDER BY atr.disc_number, atr.track_number, atr.song_id
@@ -4625,6 +4735,7 @@ async function getArtistDetail(artistId) {
   const rows = await queryDatabase(`
     SELECT
       a.artist_id,
+      COALESCE((SELECT jsonb_agg(jsonb_build_object('countryCode', ac.country_code, 'relation', ac.relation, 'title', COALESCE((SELECT title FROM country_titles ct WHERE ct.country_code = ac.country_code ORDER BY ${titleDisplayOrderSql()} LIMIT 1), ac.country_code)) ORDER BY ac.relation, ac.country_code) FROM artist_countries ac WHERE ac.artist_id = a.artist_id), '[]'::jsonb) AS countries,
       a.artist_tag,
       a.artwork,
       a.updated_at,
@@ -4677,6 +4788,7 @@ async function getArtistDetail(artistId) {
           'song_id', s.song_id,
           'title', COALESCE(song_title.title, ''),
           'role', sa.role,
+          'audio', s.audio,
           'duration', s.duration,
           'release_date', s.release_date
         )
@@ -4783,6 +4895,7 @@ async function getArtistDetail(artistId) {
   const row = rows[0];
   return {
     type: 'artist',
+    countries: row.countries || [],
     id: toInt(row.artist_id),
     artistTag: toInt(row.artist_tag),
     artwork: row.artwork,
@@ -6465,6 +6578,13 @@ app.patch('/api/tables/:table/:id', async (req, res) => {
       ? req.body.reason.trim()
       : 'library-manager table edit';
     const changedBy = auditContext.getStore()?.changedBy || database.activeConfig?.user || null;
+    if (table === 'entry') {
+      const plan = normalizeEntryEditPlan(req.body?.detail || req.body, id);
+      throwEditErrors(plan);
+      // Membership and unconfirmed mappings only need PostgreSQL. Confirmation
+      // retains the Python-owned transaction so its merge and audit stay atomic.
+      auditContext.getStore().python = Boolean(plan.songId && plan.status === 1);
+    }
     await runTransaction((client) => updateTableDetail(client, table, id, req.body?.detail || req.body, {
       changedBy,
       reason
@@ -6475,6 +6595,21 @@ app.patch('/api/tables/:table/:id', async (req, res) => {
   } catch (error) {
     handleError(res, error);
   }
+});
+
+app.post('/api/albums/:id/merge', async (req, res) => {
+  try {
+    const sourceId = Number(req.params.id), targetId = Number(req.body?.targetAlbumId);
+    if (req.body?.dryRun === true) {
+      const preview = await database.transaction(async (client) => {
+        await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+        return albumMergePlan(client, sourceId, targetId);
+      }, { readOnly: true });
+      return res.json(preview);
+    }
+    const result = await runTransaction((client) => mergeAlbums(client, sourceId, targetId, req.body?.previewToken));
+    res.json({ ...result, detail: await getAlbumDetail(targetId) });
+  } catch (error) { handleError(res, error); }
 });
 
 app.post('/api/tables/artist/:id/merge', async (req, res) => {
@@ -6856,7 +6991,7 @@ app.get('/api/issues', async (req, res) => {
 
 }
 
-registerPortal({ app, database, requireAudit, registerApiRoutes, TABLE_CONFIGS, buildSongJoins, buildSongProjection, normalizeMappingRow, normalizeIssueRow, normalizeEntryGroupRow, normalizeChangeLogRow, getTableDetail, queryDatabase, handleError, foldLatinSql, foldLatinText });
+registerPortal({ app, database, requireAudit, registerApiRoutes, TABLE_CONFIGS, buildSongJoins, buildSongProjection, normalizeMappingRow, normalizeIssueRow, normalizeEntryGroupRow, normalizeChangeLogRow, getTableDetail, queryDatabase, handleError, foldLatinSql, foldLatinText, normalizeTextForDb });
 
 app.get('*', (_req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));

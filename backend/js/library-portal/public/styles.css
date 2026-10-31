@@ -2227,6 +2227,67 @@ select {
   max-width: 100%;
 }
 
+.detail-song-card {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.country-link {
+  border: 0;
+  background: transparent;
+  color: var(--primary);
+  padding: 0;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.country-link:hover { text-decoration: underline; }
+.country-artists [data-status] { margin: 0.5rem 0; }
+.country-artists [data-more] {
+  padding: 0.25rem 0.5rem;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  margin-top: 0.5rem;
+}
+.country-edit-row, .country-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+.country-edit-row select, .country-title-row input[data-title] {
+  flex: 1;
+  min-width: 8rem;
+}
+.country-edit-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) auto;
+}
+.country-edit-row select, .country-edit-row input { min-width: 0; width: 100%; }
+.country-edit-row input { text-transform: uppercase; }
+.country-edit-row select, .country-title-row select, .country-title-row input[data-title],
+.country-edit-row input,
+.country-code-input {
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: inherit;
+  padding: 0.42rem 0.5rem;
+  max-width: 100%;
+}
+.country-code-input { display: block; margin-top: 0.4rem; }
+
+.detail-song-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.detail-song-audio {
+  flex: none;
+}
+
 .detail-audio-button {
   align-items: center;
   background: #ffffff;
@@ -2511,3 +2572,14 @@ select {
   font-size: 0.85rem;
   padding: 0 0.35rem;
 }
+
+/* Merge previews use the detail panel's locale and authority columns. */
+.merge-preview .merge-section { margin-top: 1.1rem; }
+.merge-preview .merge-section h4 { margin: 0 0 0.45rem; }
+.merge-preview .merge-section p { margin: 0.3rem 0; }
+.merge-items { padding-left: 1.3rem; margin: 0.35rem 0; }
+.merge-added { color: #23835e; }
+.merge-duplicate { color: #888; font-style: italic; text-decoration: line-through; }
+.merge-conflict { color: #c4323f; }
+.merge-note { color: #888; font-size: 0.8rem; }
+.merge-preview .authority-code { color: inherit; }

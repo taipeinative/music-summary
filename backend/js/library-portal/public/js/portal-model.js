@@ -1,18 +1,20 @@
 (function (root) {
   const field = (key, label, type = 'text', options = null) => ({ key, label, type, options });
   const F = field;
+  const sortFields = { artists: [F('track_count', 'Track Count', 'number'), F('album_count', 'Album Count', 'number')] };
   const fields = {
     albums: [F('id', 'ID', 'number'), F('title', 'Title'), F('artists', 'Artists'), F('album_type', 'Album Type', 'enum', 'album_type'), F('track_count', 'Track Count', 'number'), F('disc_count', 'Disc Count', 'number'), F('release_date', 'Release Date', 'date')],
-    artists: [F('id', 'ID', 'number'), F('title', 'Title'), F('alias', 'Alias'), F('artist_tag', 'Artist Tag', 'flag', 'artist_tag'), F('has_member', 'Has Member', 'relation'), F('is_member', 'Is Member of', 'relation')],
+    countries: [F('country_code', 'Country Code'), F('title', 'Title')],
+    artists: [F('id', 'ID', 'number'), F('title', 'Title'), F('alias', 'Alias'), F('artist_tag', 'Artist Tag', 'flag', 'artist_tag'), F('based_in', 'Based in'), F('country_from', 'From'), F('location', 'Location'), F('has_member', 'Has Member', 'relation'), F('is_member', 'Is Member of', 'relation')],
     songs: [F('id', 'ID', 'number'), F('title', 'Title'), F('artists', 'Artists'), F('album', 'Album'), F('vocal', 'Vocal', 'enum', 'vocal'), F('locale', 'Locale', 'flag', 'locale'), F('genre_tag', 'Genre Tag', 'flag', 'genre_tag'), F('genre_info', 'Genre Info', 'enum', 'genre_info'), F('media_tag', 'Media Tag', 'flag', 'media_tag'), F('duration', 'Duration', 'duration'), F('release_date', 'Release Date', 'date')],
-    entries: [F('id', 'Entry ID', 'number'), F('source_id', 'Source ID', 'number'), F('source_item_id', 'Source Item ID', 'number'), F('entry_group_id', 'Entry Group ID', 'number'), F('song_id', 'Song ID', 'number'), F('title', 'Title'), F('artist', 'Artist'), F('album', 'Album'), F('source_type', 'Source Type', 'enum', 'source_type'), F('status', 'Mapping status', 'enum', 'mappingStatus'), F('issue_type', 'Issue Type', 'enum', 'issue')],
+    entries: [F('id', 'Entry ID', 'number'), F('source_id', 'Source ID', 'number'), F('source_item_id', 'Source Item ID', 'number'), F('entry_group_id', 'Entry Group ID', 'number'), F('group_status', 'Group Status', 'enum', 'groupStatus'), F('song_id', 'Song ID', 'number'), F('title', 'Title'), F('artist', 'Artist'), F('album', 'Album'), F('source_type', 'Source Type', 'enum', 'source_type'), F('status', 'Mapping status', 'enum', 'mappingStatus'), F('issue_type', 'Issue Type', 'enum', 'issue')],
     sources: [F('id', 'ID', 'number'), F('export_date', 'Export Date', 'date'), F('import_date', 'Import Date', 'date')],
     mappings: [F('entry_id', 'Entry ID', 'number'), F('song_id', 'Song ID', 'number'), F('status', 'Status', 'enum', 'status'), F('match_method', 'Method', 'enum', 'method'), F('category', 'Category', 'enum', 'category')],
     'entry-groups': [F('id', 'ID', 'number'), F('title', 'Title'), F('artist', 'Artist'), F('album', 'Album'), F('release_date', 'Release date', 'date')],
     issues: [F('id', 'ID', 'number'), F('issue_type', 'Issue Type', 'enum', 'issue')],
     history: [F('id', 'ID', 'number'), F('table_name', 'Table'), F('operation', 'Operation'), F('changed_at', 'Date', 'date')]
   };
-  const defaults = () => ({ version: '1.2', view: 'songs', mappingMode: 'entry-groups', theme: 'blue', language: 'original', pinned: false, autoEditMetadata: false, views: {}, tableWidths: {}, historyWidths: {} });
+  const defaults = () => ({ version: '1.3', view: 'songs', mappingMode: 'entry-groups', theme: 'blue', language: 'original', pinned: false, autoEditMetadata: false, showResolvedIssueCount: false, views: {}, tableWidths: {}, historyWidths: {} });
   function restore(raw) {
     const base = defaults();
     try {
@@ -24,6 +26,7 @@
       if (!['original', 'english', 'chinese'].includes(value.language)) value.language = 'original';
       if (!['blue', 'red', 'orange', 'green', 'purple'].includes(value.theme)) value.theme = 'blue';
       value.autoEditMetadata = value.autoEditMetadata === true;
+      value.showResolvedIssueCount = value.showResolvedIssueCount === true;
       for (const key of ['views', 'tableWidths', 'historyWidths']) if (!value[key] || typeof value[key] !== 'object' || Array.isArray(value[key])) value[key] = {};
       return value;
     } catch { return base; }
@@ -58,8 +61,11 @@
     const changedBy = String(user || '').trim();
     if (!changedBy) throw new Error('Operator is unavailable. Please sign in again.');
     const routes = [
+      ['POST', /^\/api\/v1\/countries$/, 'country create'],
+      ['PATCH', /^\/api\/v1\/countries\/[A-Z]{2}$/, 'country edit'],
       ['POST', /^\/api\/v1\/artists$/, 'artist create'],
       ['POST', /^\/api\/v1\/artists\/\d+\/merge$/, 'artist merge'],
+      ['POST', /^\/api\/v1\/albums\/\d+\/merge$/, 'album merge'],
       ['PATCH', /^\/api\/v1\/(albums|artists|songs|entries)\/\d+$/, 'table edit'],
       ['PUT', /^\/api\/v1\/entry-groups\/\d+\/entries$/, 'entry group membership update'],
       ['PATCH', /^\/api\/v1\/mappings\/\d+\/\d+\/status$/, 'status update'],
@@ -83,7 +89,7 @@
     // The sum of successive intervals equals the elapsed time since the first tap.
     return { taps, bpm: taps.length < 2 ? bpm : Math.round(60000 * (taps.length - 1) / (now - taps[0])) };
   }
-  const api = { fields, defaults, restore, duration, title, locales, role, tapBpm, editMetadata };
+  const api = { fields, sortFields, defaults, restore, duration, title, locales, role, tapBpm, editMetadata };
   if (typeof module !== 'undefined') module.exports = api;
   else root.PortalModel = api;
 })(globalThis);

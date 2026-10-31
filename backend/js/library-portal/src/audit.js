@@ -1,5 +1,6 @@
 const { AsyncLocalStorage } = require('node:async_hooks');
 const tables = require('./audit-tables.json');
+const { touchEntityTimestamps } = require('./entity-timestamps');
 const auditContext = new AsyncLocalStorage();
 
 // V1 serializes edits and compares transaction-local snapshots in PostgreSQL.
@@ -13,6 +14,7 @@ async function beginAudit(client) {
 }
 
 async function finishAudit(client, { changedBy, reason }) {
+  await touchEntityTimestamps(client);
   for (const [table, keys] of Object.entries(tables)) {
     const join = keys.map((k) => `o.${k} = n.${k}`).join(' AND ');
     const pk = keys.map((k) => `'${k}', COALESCE(to_jsonb(n)->'${k}', to_jsonb(o)->'${k}')`).join(', ');
@@ -26,12 +28,12 @@ async function finishAudit(client, { changedBy, reason }) {
 }
 
 function requireAudit(req, res, next) {
-  const preview = req.method === 'POST' && /^\/api\/v1\/artists\/\d+\/merge$/.test(req.path) && req.body?.dryRun === true;
+  const preview = req.method === 'POST' && /^\/api\/v1\/(artists|albums)\/\d+\/merge$/.test(req.path) && req.body?.dryRun === true;
   if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) || /^\/api\/v1\/(login|logout)$/.test(req.path) || preview) return next();
   const changedBy = typeof req.body?.changedBy === 'string' ? req.body.changedBy.trim() : '';
   const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
   if (!changedBy || !reason) return res.status(400).json({ message: 'changedBy and reason are required.' });
-  auditContext.run({ changedBy, reason, python: /^\/api\/v1\/entries\/\d+$/.test(req.path) }, next);
+  auditContext.run({ changedBy, reason }, next);
 }
 
 module.exports = { auditContext, beginAudit, finishAudit, requireAudit };

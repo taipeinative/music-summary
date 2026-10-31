@@ -14,6 +14,7 @@ function searchWhere(resource, parameter, fold) {
   const artists = (type, id) => `EXISTS (SELECT 1 FROM ${type}_artists sa JOIN artist_titles st ON st.artist_id = sa.artist_id WHERE sa.${type}_id = ${id} AND ${has('st.title')})`;
   const entry = (alias) => ['raw_title', 'raw_artist', 'raw_album'].map((key) => has(`${alias}.${key}`)).join(' OR ');
   const expressions = {
+    countries: () => [has('p.country_code'), `EXISTS (SELECT 1 FROM country_titles st WHERE st.country_code = p.id AND ${has('st.title')})`],
     albums: () => [titles('album', 'p.id'), artists('album', 'p.id')],
     artists: () => [titles('artist', 'p.id'), `EXISTS (SELECT 1 FROM artist_alias aa WHERE aa.artist_id = p.id AND ${has('aa.alias')})`],
     songs: () => [titles('song', 'p.id'), artists('song', 'p.id'),
@@ -26,7 +27,7 @@ function searchWhere(resource, parameter, fold) {
   };
   return expressions[resource] ? `(${expressions[resource]().join(' OR ')})` : `strpos(${fold('to_jsonb(p)::text')}, ${parameter}) > 0`;
 }
-function compile(resource, query, { arrays = [], fold = (sql) => `lower(${sql})`, foldText = (s) => s.toLowerCase() } = {}) {
+function compile(resource, query, { arrays = [], extraSortFields = [], fold = (sql) => `lower(${sql})`, foldText = (s) => s.toLowerCase() } = {}) {
   const catalog = fields[resource];
   if (!catalog) fail('Unknown resource.');
   if (query.search !== undefined && (typeof query.search !== 'string' || query.search.length > 200)) fail('Search must be text of at most 200 characters.');
@@ -101,7 +102,7 @@ function compile(resource, query, { arrays = [], fold = (sql) => `lower(${sql})`
   if (resource === 'entry-groups' && query.includeConfirmed !== 'true') where.push('p.status <> 1');
   if (query.search?.trim()) where.push(searchWhere(resource, bind(foldText(query.search.trim())), fold));
   const order = sort.map((rule) => {
-    const f = catalog.find((item) => item.key === rule.field);
+    const f = [...catalog, ...extraSortFields].find((item) => item.key === rule.field);
     if (!f || f.type === 'relation' || !['asc', 'desc'].includes(rule.direction)) fail('Invalid sort.');
     const dir = rule.direction.toUpperCase();
     let expression = `p.${f.key}`;
