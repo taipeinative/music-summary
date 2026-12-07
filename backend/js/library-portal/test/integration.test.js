@@ -2,6 +2,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createFixture } = require('./database-fixture');
 const { auditContext } = require('../src/audit');
+// Python-owned transactions run with an explicit LIBRARY_PORTAL_PYTHON, or with PORTAL_TEST_AUTO_PYTHON=1 on the
+// Python the Portal finds itself (the Documents folder's Python/music venv), so no machine path is needed.
+const pythonTests = Boolean(process.env.LIBRARY_PORTAL_PYTHON || process.env.PORTAL_TEST_AUTO_PYTHON);
 
 test('PostgreSQL API, filters, pagination and atomic audit', { skip: !process.env.PORTAL_TEST_DB }, async (t) => {
   const fixture = await createFixture();
@@ -29,10 +32,13 @@ test('PostgreSQL API, filters, pagination and atomic audit', { skip: !process.en
       const { fields } = require('../public/js/portal-model');
       const enums = require('../src/enums.json');
       for (const [resource, catalog] of Object.entries(fields)) for (const field of catalog) {
-        const value = field.options ? Object.keys(enums[field.options])[0] : ({ number: '1', date: '2024-01-02', duration: '3:00', relation: true, text: 'A' })[field.type];
-        const params = new URLSearchParams({ filters: JSON.stringify([{ field: field.key, value, operator: field.type === 'text' ? 'contains' : 'eq' }]), sort: JSON.stringify(field.type === 'relation' ? [] : [{ field: field.key, direction: 'desc' }]) });
-        const result = await call(`/${resource}?${params}`);
-        assert.equal(result.status, 200, `${resource}.${field.key}: ${JSON.stringify(result.data)}`);
+        // Missing is filter-only and lists its own options; run every one of them.
+        const values = field.type === 'missing' ? Object.keys(field.options) : [field.options ? Object.keys(enums[field.options])[0] : ({ number: '1', date: '2024-01-02', duration: '3:00', relation: true, text: 'A' })[field.type]];
+        for (const value of values) {
+          const params = new URLSearchParams({ filters: JSON.stringify([{ field: field.key, value, operator: field.type === 'text' ? 'contains' : 'eq' }]), sort: JSON.stringify(['relation', 'missing'].includes(field.type) ? [] : [{ field: field.key, direction: 'desc' }]) });
+          const result = await call(`/${resource}?${params}`);
+          assert.equal(result.status, 200, `${resource}.${field.key}=${value}: ${JSON.stringify(result.data)}`);
+        }
       }
     });
     await t.test('Entry Group Status uses group membership and status, independently of song mappings', async () => {
@@ -262,7 +268,7 @@ test('PostgreSQL API, filters, pagination and atomic audit', { skip: !process.en
       const logs = await fixture.pool.query("SELECT table_name FROM change_log WHERE operation = 'DELETE'");
       assert.deepEqual(logs.rows.map((r) => r.table_name).sort(), ['entry_group', 'entry_group_entries', 'entry_group_issues']);
     });
-    if (process.env.LIBRARY_PORTAL_PYTHON) await t.test('Python confirmation and audit are atomic; failure in later batch item restores earlier item', async () => {
+    if (pythonTests) await t.test('Python confirmation and audit are atomic; failure in later batch item restores earlier item', async () => {
       const { pythonTransaction } = require('../src/python-client');
       await assert.rejects(() => pythonTransaction(fixture.config, meta, (client) => client.confirm([{ entryId: 1, songId: 1 }, { entryId: 999999, songId: 999999 }])));
       assert.equal((await fixture.pool.query('SELECT status FROM entry_mapping WHERE entry_id = 1')).rows[0].status, 0);
@@ -270,7 +276,7 @@ test('PostgreSQL API, filters, pagination and atomic audit', { skip: !process.en
       assert.equal((await fixture.pool.query('SELECT status FROM entry_mapping WHERE entry_id = 1')).rows[0].status, 1);
       assert.ok((await fixture.pool.query("SELECT 1 FROM change_log WHERE table_name = 'entry_mapping'")).rows.length);
     });
-    if (process.env.LIBRARY_PORTAL_PYTHON) await t.test('Entry membership and Python confirmation roll back together when audit fails', async () => {
+    if (pythonTests) await t.test('Entry membership and Python confirmation roll back together when audit fails', async () => {
       const before = (await fixture.pool.query('SELECT row_to_json(g) AS data FROM entry_group g ORDER BY group_id')).rows;
       const logCount = (await fixture.pool.query('SELECT count(*)::int AS n FROM change_log')).rows[0].n;
       await fixture.pool.query("ALTER TABLE change_log ADD CONSTRAINT injected_python_audit_failure CHECK (reason <> 'fail Python audit')");
@@ -288,7 +294,7 @@ test('PostgreSQL API, filters, pagination and atomic audit', { skip: !process.en
       assert.equal((await fixture.pool.query('SELECT status FROM entry_mapping WHERE entry_id = 3')).rows[0].status, 1);
       assert.equal(Number((await fixture.pool.query('SELECT group_id FROM entry_group_entries WHERE entry_id = 3')).rows[0].group_id), 1);
     });
-    if (process.env.LIBRARY_PORTAL_PYTHON) await t.test('Direct mapping confirmation merges source metadata and audits the merged song', async () => {
+    if (pythonTests) await t.test('Direct mapping confirmation merges source metadata and audits the merged song', async () => {
       await fixture.pool.query('UPDATE entries SET raw_json = $1 WHERE entry_id = 2', [JSON.stringify({ songs: [{ releaseDate: '2020-03-04', title: { en: 'Source English Title' } }] })]);
       const result = await call('/mappings/2/2/status', { method: 'PATCH', body: JSON.stringify({ ...meta, status: 'CONFIRMED' }) });
       assert.equal(result.status, 200, JSON.stringify(result.data));

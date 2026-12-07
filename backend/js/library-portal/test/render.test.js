@@ -70,6 +70,26 @@ test('Entry Group Status renders five choices and restores the selected filter',
   assert.doesNotMatch(run("portalRuleHtml({},0,false,'songs')"), /Group Status/);
 });
 
+test('Missing filter renders its own options, restores the saved one and is not sortable', () => {
+  const run = renderer();
+  run(fs.readFileSync(path.join(__dirname, '../public/js/portal-enums.js'), 'utf8'));
+  const ui = fs.readFileSync(path.join(__dirname, '../public/js/portal-ui.js'), 'utf8');
+  run(ui.slice(ui.indexOf('function portalRuleHtml('), ui.indexOf('function portalFilter(')));
+  const html = run("portalRuleHtml({ field: 'missing', operator: 'eq', value: 'release_date' }, 0, false, 'albums')");
+  assert.match(html, /<option value="missing" selected>Missing<\/option>/);
+  assert.match(html, /<select data-value>/, 'A dropdown, read like an enum (operator eq)');
+  assert.match(html, /value="release_date" selected>Release date<\/option>/);
+  for (const label of ['Authority', 'Artist (not compilations)', 'Tracks', 'Artwork']) assert.ok(html.includes(`>${label}</option>`), label);
+  assert.ok(!html.includes('data-operator'), 'No operator choice');
+  assert.match(run("portalRuleHtml({ field: 'missing' }, 0, false, 'songs')"), /value="authority" selected>Authority<\/option>/, 'First option by default');
+  assert.match(run("portalRuleHtml({ field: 'missing' }, 0, false, 'entries')"), />Confirmed mapping<\/option>/);
+  // Sorting lists neither relations nor Missing.
+  for (const resource of ['songs', 'albums', 'artists', 'countries', 'entries', 'entry-groups']) {
+    assert.doesNotMatch(run(`portalRuleHtml({}, 0, true, '${resource}')`), /value="missing"/, resource);
+  }
+  for (const resource of ['mappings', 'issues', 'sources', 'history']) assert.doesNotMatch(run(`portalRuleHtml({}, 0, false, '${resource}')`), /value="missing"/, resource);
+});
+
 test('Gallery artist count sort controls render and retain saved per-mode choices', () => {
   const run = renderer({ PortalGallery: require('../public/js/gallery-model'), PortalEnums: require('../src/enums.json') });
   const ui = fs.readFileSync(path.join(__dirname, '../public/js/portal-ui.js'), 'utf8');

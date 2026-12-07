@@ -1,4 +1,100 @@
 let portalGalleryGroups = [];
+// The section queue owns at most one Audio; a token discards late queue responses and events.
+let portalGalleryPlayer = null;
+let portalGalleryPlayerToken = 0;
+
+function portalGalleryPlayButton(label) {
+  const name = `Play previews in ${label}`;
+  return `<button type="button" class="gallery-play" data-gallery-play title="${escapeHtml(name)}" aria-label="${escapeHtml(name)}" style="--progress: 0"><svg class="gallery-play-ring" viewBox="0 0 36 36" aria-hidden="true"><circle class="gallery-play-track" cx="18" cy="18" r="16.5" pathLength="100"/><circle class="gallery-play-progress" cx="18" cy="18" r="16.5" pathLength="100"/></svg><span class="gallery-play-icon">${audioPlayIcon}</span></button>`;
+}
+function portalGallerySetButton(button, status, label, detail = '') {
+  if (!button) return;
+  const playing = status === 'playing';
+  const name = playing ? `Pause previews in ${label}` : status === 'loading' ? `Loading previews in ${label}` : `${status === 'paused' ? 'Resume' : 'Play'} previews in ${label}`;
+  const text = detail ? `${name} (${detail})` : name;
+  button.classList.toggle('playing', playing);
+  button.classList.toggle('is-active', status !== 'idle');
+  button.setAttribute('aria-busy', String(status === 'loading'));
+  button.setAttribute('title', text);
+  button.setAttribute('aria-label', text);
+  button.querySelector('.gallery-play-icon').innerHTML = playing ? audioPauseIcon : audioPlayIcon;
+  if (status === 'idle') button.style.setProperty('--progress', '0');
+}
+function portalGalleryTrackDetail(player) {
+  const track = player.tracks[player.index];
+  return track ? `${player.index + 1} of ${player.tracks.length}: ${track.title || `Song ${track.songId}`}` : '';
+}
+function portalGalleryProgress(player) {
+  const duration = Number(player.audio?.duration);
+  const progress = Number.isFinite(duration) && duration > 0 ? (player.audio.currentTime / duration) * 100 : 0;
+  player.button.style.setProperty('--progress', String(Math.max(0, Math.min(progress, 100))));
+}
+function stopGalleryAudio() {
+  portalGalleryPlayerToken++;
+  const player = portalGalleryPlayer;
+  portalGalleryPlayer = null;
+  if (!player) return;
+  player.audio?.pause();
+  portalGallerySetButton(player.button, 'idle', player.label);
+}
+function portalGalleryPlayAt(player, index) {
+  if (portalGalleryPlayer !== player) return;
+  player.audio?.pause();
+  // The queue ends after its last track; it never restarts from the beginning.
+  if (index >= player.tracks.length) { stopGalleryAudio(); return; }
+  const audio = new Audio(player.tracks[index].audio);
+  player.audio = audio;
+  player.index = index;
+  const current = () => portalGalleryPlayer === player && player.audio === audio;
+  const next = () => { if (current()) portalGalleryPlayAt(player, index + 1); };
+  player.button.style.setProperty('--progress', '0');
+  portalGallerySetButton(player.button, 'playing', player.label, portalGalleryTrackDetail(player));
+  audio.addEventListener('timeupdate', () => { if (current()) portalGalleryProgress(player); });
+  audio.addEventListener('ended', next, { once: true });
+  // A broken preview is skipped; a blocked autoplay stops the queue instead of racing through it.
+  audio.addEventListener('error', next, { once: true });
+  audio.play().catch((error) => { if (!current()) return; if (error?.name === 'NotAllowedError') stopGalleryAudio(); else next(); });
+}
+async function portalToggleGalleryPlayback(button, prefs, group, request) {
+  const player = portalGalleryPlayer;
+  if (player && player.button === button) {
+    if (!player.audio) { stopGalleryAudio(); return; }
+    if (player.audio.paused) {
+      const audio = player.audio;
+      portalGallerySetButton(button, 'playing', player.label, portalGalleryTrackDetail(player));
+      audio.play().catch(() => { if (portalGalleryPlayer === player && player.audio === audio) stopGalleryAudio(); });
+    } else {
+      player.audio.pause();
+      portalGallerySetButton(button, 'paused', player.label, portalGalleryTrackDetail(player));
+    }
+    return;
+  }
+  stopGalleryAudio();
+  stopDetailAudio();
+  stopPreviewAudio();
+  const token = ++portalGalleryPlayerToken;
+  const next = { button, label: group.label, tracks: [], index: -1, audio: null };
+  portalGalleryPlayer = next;
+  portalGallerySetButton(button, 'loading', group.label);
+  let data;
+  try { data = await fetchJson(portalGalleryUrl(prefs, { group: group.key }).replace('/api/v1/gallery?', '/api/v1/gallery/queue?')); }
+  catch (error) {
+    if (token !== portalGalleryPlayerToken) return;
+    stopGalleryAudio();
+    if (request === portalRequest) portalError(error);
+    return;
+  }
+  if (token !== portalGalleryPlayerToken || portalGalleryPlayer !== next) return;
+  if (!data.tracks.length) {
+    stopGalleryAudio();
+    button.disabled = true;
+    button.setAttribute('title', `No preview tracks in ${group.label}`);
+    button.setAttribute('aria-label', `No preview tracks in ${group.label}`);
+    return;
+  }
+  next.tracks = data.tracks;
+  portalGalleryPlayAt(next, 0);
+}
 
 function portalGalleryPrefs(prefs) {
   const mode = typeof prefs.mode === 'string' && Object.hasOwn(PortalGallery.modes, prefs.mode) ? prefs.mode : 'albums';
@@ -74,12 +170,14 @@ async function portalLoadGallery(prefs, request) {
   $('gallery-sort').classList.toggle('is-active', Boolean(prefs.sort.length || prefs.filters.length));
   state.currentView = { type: 'gallery', key: prefs.mode, label: 'Gallery' };
   portalGalleryGroups = payload.groups;
-  $('results').innerHTML = payload.groups.map((group, index) => `<section class="gallery-group" data-group-index="${index}"><h2 style="--depth: ${group.depth}">${escapeHtml(group.label)}<small>${group.total}</small></h2><div class="gallery-members"><div class="gallery-grid">${group.rows.map((row) => portalGalleryCard(row, prefs.mode)).join('')}</div><button type="button" class="secondary-btn gallery-more" aria-label="Load more ${escapeHtml(group.label)}"></button></div></section>`).join('') || '<div class="empty-state">No results</div>';
+  $('results').innerHTML = payload.groups.map((group, index) => `<section class="gallery-group" data-group-index="${index}"><div class="gallery-group-head" style="--depth: ${group.depth}"><h2>${escapeHtml(group.label)}<small>${group.total}</small></h2>${portalGalleryPlayButton(group.label)}</div><div class="gallery-members"><div class="gallery-grid">${group.rows.map((row) => portalGalleryCard(row, prefs.mode)).join('')}</div><button type="button" class="secondary-btn gallery-more" aria-label="Load more ${escapeHtml(group.label)}"></button></div></section>`).join('') || '<div class="empty-state">No results</div>';
   $('results').scrollTop = 0;
   portalBindGalleryCards($('results'), prefs.mode);
   $('results').querySelectorAll('[data-group-index]').forEach((section) => {
     const group = portalGalleryGroups[Number(section.dataset.groupIndex)];
     const more = section.querySelector('.gallery-more');
+    const play = section.querySelector('[data-gallery-play]');
+    play.onclick = () => portalToggleGalleryPlayback(play, prefs, group, request).catch(portalError);
     portalGalleryMoreLabel(more, group);
     more.onclick = async () => {
       more.disabled = true;

@@ -2,6 +2,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createFixture } = require('./database-fixture');
 const { auditContext } = require('../src/audit');
+// Python-owned transactions run with an explicit LIBRARY_PORTAL_PYTHON, or with PORTAL_TEST_AUTO_PYTHON=1 on the
+// Python the Portal finds itself (the Documents folder's Python/music venv), so no machine path is needed.
+const pythonTests = Boolean(process.env.LIBRARY_PORTAL_PYTHON || process.env.PORTAL_TEST_AUTO_PYTHON);
 
 test('Indirect artist and album edits keep timestamps and audit atomic', { skip: !process.env.PORTAL_TEST_DB }, async (t) => {
   const fixture = await createFixture();
@@ -197,7 +200,7 @@ test('Indirect artist and album edits keep timestamps and audit atomic', { skip:
         assert.equal((await fixture.pool.query("SELECT release_date::text AS value FROM albums WHERE album_id = 1")).rows[0].value, '2025-05-06');
       } finally { await fixture.pool.query('ALTER TABLE change_log DROP CONSTRAINT reject_nested_audit'); }
     });
-    if (process.env.LIBRARY_PORTAL_PYTHON) await t.test('Python-owned transactions share timestamp updates and no-op behavior', async () => {
+    if (pythonTests) await t.test('Python-owned transactions share timestamp updates and no-op behavior', async () => {
       const { pythonTransaction } = require('../src/python-client');
       await resetStamps();
       await pythonTransaction(fixture.config, meta, (client) => client.query("UPDATE album_titles SET title = title || ' Python' WHERE album_id = 1"));

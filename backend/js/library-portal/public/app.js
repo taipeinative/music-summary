@@ -386,6 +386,7 @@ function toggleDetailAudio(button) {
   }
 
   stopPreviewAudio();
+  stopSectionAudio();
   if (detailAudio && detailAudioButton === button) {
     if (detailAudio.paused) {
       const audio = detailAudio;
@@ -431,6 +432,11 @@ function seekDetailAudio(range) {
   player?.querySelector('[data-detail-audio-current]')?.replaceChildren(document.createTextNode(formatAudioTime(nextTime)));
 }
 
+// Gallery section playback lives in gallery-ui.js, which is not loaded by every caller of app.js.
+function stopSectionAudio() {
+  if (typeof stopGalleryAudio === 'function') stopGalleryAudio();
+}
+
 function togglePreviewAudio(button) {
   const input = button.closest('.preview-audio-input')?.querySelector('input');
   const audioUrl = input?.value?.trim();
@@ -440,6 +446,7 @@ function togglePreviewAudio(button) {
   }
 
   stopDetailAudio();
+  stopSectionAudio();
   if (previewAudio && previewAudioUrl === audioUrl) {
     resetPreviewAudioButton(previewAudioButton);
     previewAudioButton = button;

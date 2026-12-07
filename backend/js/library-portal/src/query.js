@@ -1,5 +1,6 @@
 const { fields, duration } = require('../public/js/portal-model');
 const enums = require('./enums.json');
+const { missingPredicate } = require('./care');
 const fail = (message) => { const error = new Error(message); error.status = 400; throw error; };
 function rules(value) {
   if (!value) return [];
@@ -50,6 +51,13 @@ function compile(resource, query, { arrays = [], extraSortFields = [], fold = (s
     let array = arrays.includes(f.key);
     if (array) expression = 'v.value';
     let predicate;
+    if (f.type === 'missing') {
+      // Rows that fail a Library care check; the SQL is shared with Stats (src/care.js).
+      const sql = Object.hasOwn(f.options || {}, String(value)) ? missingPredicate(resource, String(value)) : null;
+      if (!sql || (rule.operator && rule.operator !== 'eq')) fail('Invalid Missing filter.');
+      where.push(sql);
+      continue;
+    }
     if (f.type === 'relation') {
       if (![true, false, 'true', 'false'].includes(value)) fail('Invalid relation filter.');
       predicate = `${expression} = ${bind(String(value) === 'true')}`;
@@ -103,7 +111,7 @@ function compile(resource, query, { arrays = [], extraSortFields = [], fold = (s
   if (query.search?.trim()) where.push(searchWhere(resource, bind(foldText(query.search.trim())), fold));
   const order = sort.map((rule) => {
     const f = [...catalog, ...extraSortFields].find((item) => item.key === rule.field);
-    if (!f || f.type === 'relation' || !['asc', 'desc'].includes(rule.direction)) fail('Invalid sort.');
+    if (!f || ['relation', 'missing'].includes(f.type) || !['asc', 'desc'].includes(rule.direction)) fail('Invalid sort.');
     const dir = rule.direction.toUpperCase();
     let expression = `p.${f.key}`;
     if (arrays.includes(f.key)) expression = `(SELECT string_agg(value::text, '' ORDER BY value ${dir}) FROM unnest(p.${f.key}) v(value))`;

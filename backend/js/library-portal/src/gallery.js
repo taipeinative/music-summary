@@ -20,24 +20,63 @@ function membership(mode, groupBy) {
   return `SELECT unnest(CASE WHEN p.release_date IS NULL THEN ARRAY['unknown'] ELSE ARRAY['decade:' || (floor(extract(year FROM p.release_date) / 10) * 10)::int, 'year:' || extract(year FROM p.release_date)::int] END) AS key`;
 }
 
+const artistCounts = (id) => `(SELECT count(DISTINCT album_id)::int FROM album_artists WHERE artist_id = ${id}) AS album_count, (SELECT count(DISTINCT song_id)::int FROM song_artists WHERE artist_id = ${id}) AS track_count`;
+
+// Section members are expanded to playable songs in the order a listener expects for each mode.
+const queueExpansion = {
+  songs: { join: 'JOIN songs s ON s.song_id = r.id', order: '' },
+  albums: { join: 'JOIN album_tracks t ON t.album_id = r.id JOIN songs s ON s.song_id = t.song_id', order: ', t.disc_number, t.track_number, s.song_id' },
+  artists: { join: 'JOIN song_artists t ON t.artist_id = r.id JOIN songs s ON s.song_id = t.song_id', order: ', s.release_date NULLS LAST, s.song_id' }
+};
+
 function registerGallery({ app, database, handleError, baseSql, title, titleOrder, foldLatinSql, foldLatinText }) {
+  // Shared by the card listing and the section queue so both use identical membership, filters and order.
+  function prepare(req, res) {
+    const mode = req.query.mode || 'albums';
+    const groupBy = req.query.groupBy || Gallery.modes[mode]?.[0];
+    if (typeof mode !== 'string' || !Object.hasOwn(Gallery.modes, mode) || !Gallery.modes[mode].includes(groupBy)) { res.status(400).json({ message: 'Invalid gallery mode or grouping.' }); return null; }
+    const groupKey = req.query.group;
+    if (groupKey !== undefined && (typeof groupKey !== 'string' || groupKey.length > 80)) { res.status(400).json({ message: 'Invalid gallery group.' }); return null; }
+    const base = baseSql(mode, {});
+    const sort = rules(req.query.sort);
+    const extraSortFields = Gallery.sortFields[mode] || [];
+    const countSort = sort.some((rule) => extraSortFields.some((field) => field.key === rule.field));
+    // Only evaluate counts before pagination when they are needed for sorting.
+    const source = countSort ? `SELECT b.*, ${artistCounts('b.id')} FROM (${base.sql}) b` : base.sql;
+    const query = compile(mode, { search: req.query.search, filters: req.query.filters, sort, page: req.query.page, pageSize: 24 }, { arrays: base.arrays, extraSortFields, fold: foldLatinSql, foldText: foldLatinText });
+    const order = sort.length ? query.order : 'lower(p.title) NULLS LAST, p.id';
+    const matched = `SELECT p.*, g.key FROM (${source}) p CROSS JOIN LATERAL (${membership(mode, groupBy)}) g ${query.where}`;
+    return { mode, groupBy, groupKey, countSort, query, order, matched };
+  }
+
+  app.get('/api/v1/gallery/queue', async (req, res) => {
+    try {
+      const prepared = prepare(req, res);
+      if (!prepared) return;
+      const { mode, groupKey, query, order, matched } = prepared;
+      if (groupKey === undefined) return res.status(400).json({ message: 'A gallery group is required.' });
+      const params = [...query.params, groupKey];
+      const expansion = queueExpansion[mode];
+      const tracks = await database.transaction(async (client) => {
+        await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+        await client.query("SET LOCAL statement_timeout = '15s'");
+        const result = await client.query(`WITH matched AS (${matched}), ranked AS (SELECT p.id, row_number() OVER (ORDER BY ${order}) AS position FROM matched p WHERE key = $${params.length})
+          SELECT s.song_id, btrim(s.audio) AS audio, ${title('song', 's.song_id')} AS title
+          FROM ranked r ${expansion.join} WHERE NULLIF(btrim(s.audio), '') IS NOT NULL ORDER BY r.position${expansion.order}`, params);
+        return result.rows;
+      }, { readOnly: true });
+      // A song shared by several albums or artists in one section is queued once, at its first position.
+      const seen = new Set();
+      const unique = tracks.filter((row) => !seen.has(row.song_id) && seen.add(row.song_id));
+      res.json({ mode, group: groupKey, total: unique.length, tracks: unique.map((row) => ({ songId: row.song_id, title: row.title, audio: row.audio })) });
+    } catch (error) { handleError(res, error); }
+  });
+
   app.get('/api/v1/gallery', async (req, res) => {
     try {
-      const mode = req.query.mode || 'albums';
-      const groupBy = req.query.groupBy || Gallery.modes[mode]?.[0];
-      if (typeof mode !== 'string' || !Object.hasOwn(Gallery.modes, mode) || !Gallery.modes[mode].includes(groupBy)) return res.status(400).json({ message: 'Invalid gallery mode or grouping.' });
-      const groupKey = req.query.group;
-      if (groupKey !== undefined && (typeof groupKey !== 'string' || groupKey.length > 80)) return res.status(400).json({ message: 'Invalid gallery group.' });
-      const base = baseSql(mode, {});
-      const sort = rules(req.query.sort);
-      const extraSortFields = Gallery.sortFields[mode] || [];
-      const countSort = sort.some((rule) => extraSortFields.some((field) => field.key === rule.field));
-      const artistCounts = (id) => `(SELECT count(DISTINCT album_id)::int FROM album_artists WHERE artist_id = ${id}) AS album_count, (SELECT count(DISTINCT song_id)::int FROM song_artists WHERE artist_id = ${id}) AS track_count`;
-      // Only evaluate counts before pagination when they are needed for sorting.
-      const source = countSort ? `SELECT b.*, ${artistCounts('b.id')} FROM (${base.sql}) b` : base.sql;
-      const query = compile(mode, { search: req.query.search, filters: req.query.filters, sort, page: req.query.page, pageSize: 24 }, { arrays: base.arrays, extraSortFields, fold: foldLatinSql, foldText: foldLatinText });
-      const order = sort.length ? query.order : 'lower(p.title) NULLS LAST, p.id';
-      const matched = `SELECT p.*, g.key FROM (${source}) p CROSS JOIN LATERAL (${membership(mode, groupBy)}) g ${query.where}`;
+      const prepared = prepare(req, res);
+      if (!prepared) return;
+      const { mode, groupBy, groupKey, countSort, query, order, matched } = prepared;
       const payload = await database.transaction(async (client) => {
         await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
         await client.query("SET LOCAL statement_timeout = '15s'");

@@ -2,15 +2,25 @@
   const field = (key, label, type = 'text', options = null) => ({ key, label, type, options });
   const F = field;
   const sortFields = { artists: [F('track_count', 'Track Count', 'number'), F('album_count', 'Album Count', 'number')] };
+  // Missing: rows that fail a Library care check (src/care.js holds the SQL). Options carry their own labels.
+  const missing = {
+    songs: { authority: 'Authority', artist: 'Artist', album: 'Album', release_date: 'Release date', genre: 'Genre', language: 'Language', vocal: 'Known vocal', audio: 'Preview', artwork: 'Artwork', plays: 'Play count' },
+    albums: { authority: 'Authority', artist: 'Artist (not compilations)', tracks: 'Tracks', release_date: 'Release date', artwork: 'Artwork' },
+    artists: { authority: 'Authority', location: 'Location', artwork: 'Artwork', referenced: 'Any reference' },
+    countries: { artist: 'Artist' },
+    entries: { mapped: 'Confirmed mapping', matched: 'Any mapping or group' },
+    'entry-groups': { reviewed: 'Review', confirmed_song: 'Canonical song (confirmed groups)' }
+  };
+  const M = (resource) => F('missing', 'Missing', 'missing', missing[resource]);
   const fields = {
-    albums: [F('id', 'ID', 'number'), F('title', 'Title'), F('artists', 'Artists'), F('album_type', 'Album Type', 'enum', 'album_type'), F('track_count', 'Track Count', 'number'), F('disc_count', 'Disc Count', 'number'), F('release_date', 'Release Date', 'date')],
-    countries: [F('country_code', 'Country Code'), F('title', 'Title')],
-    artists: [F('id', 'ID', 'number'), F('title', 'Title'), F('alias', 'Alias'), F('artist_tag', 'Artist Tag', 'flag', 'artist_tag'), F('based_in', 'Based in'), F('country_from', 'From'), F('location', 'Location'), F('has_member', 'Has Member', 'relation'), F('is_member', 'Is Member of', 'relation')],
-    songs: [F('id', 'ID', 'number'), F('title', 'Title'), F('artists', 'Artists'), F('album', 'Album'), F('vocal', 'Vocal', 'enum', 'vocal'), F('locale', 'Locale', 'flag', 'locale'), F('genre_tag', 'Genre Tag', 'flag', 'genre_tag'), F('genre_info', 'Genre Info', 'enum', 'genre_info'), F('media_tag', 'Media Tag', 'flag', 'media_tag'), F('duration', 'Duration', 'duration'), F('release_date', 'Release Date', 'date')],
-    entries: [F('id', 'Entry ID', 'number'), F('source_id', 'Source ID', 'number'), F('source_item_id', 'Source Item ID', 'number'), F('entry_group_id', 'Entry Group ID', 'number'), F('group_status', 'Group Status', 'enum', 'groupStatus'), F('song_id', 'Song ID', 'number'), F('title', 'Title'), F('artist', 'Artist'), F('album', 'Album'), F('source_type', 'Source Type', 'enum', 'source_type'), F('status', 'Mapping status', 'enum', 'mappingStatus'), F('issue_type', 'Issue Type', 'enum', 'issue')],
+    albums: [F('id', 'ID', 'number'), F('title', 'Title'), F('artists', 'Artists'), F('album_type', 'Album Type', 'enum', 'album_type'), F('track_count', 'Track Count', 'number'), F('disc_count', 'Disc Count', 'number'), F('release_date', 'Release Date', 'date'), M('albums')],
+    countries: [F('country_code', 'Country Code'), F('title', 'Title'), M('countries')],
+    artists: [F('id', 'ID', 'number'), F('title', 'Title'), F('alias', 'Alias'), F('artist_tag', 'Artist Tag', 'flag', 'artist_tag'), F('based_in', 'Based in'), F('country_from', 'From'), F('location', 'Location'), F('has_member', 'Has Member', 'relation'), F('is_member', 'Is Member of', 'relation'), M('artists')],
+    songs: [F('id', 'ID', 'number'), F('title', 'Title'), F('artists', 'Artists'), F('album', 'Album'), F('vocal', 'Vocal', 'enum', 'vocal'), F('locale', 'Locale', 'flag', 'locale'), F('genre_tag', 'Genre Tag', 'flag', 'genre_tag'), F('genre_info', 'Genre Info', 'enum', 'genre_info'), F('media_tag', 'Media Tag', 'flag', 'media_tag'), F('duration', 'Duration', 'duration'), F('release_date', 'Release Date', 'date'), M('songs')],
+    entries: [F('id', 'Entry ID', 'number'), F('source_id', 'Source ID', 'number'), F('source_item_id', 'Source Item ID', 'number'), F('entry_group_id', 'Entry Group ID', 'number'), F('group_status', 'Group Status', 'enum', 'groupStatus'), F('song_id', 'Song ID', 'number'), F('title', 'Title'), F('artist', 'Artist'), F('album', 'Album'), F('source_type', 'Source Type', 'enum', 'source_type'), F('status', 'Mapping status', 'enum', 'mappingStatus'), F('issue_type', 'Issue Type', 'enum', 'issue'), M('entries')],
     sources: [F('id', 'ID', 'number'), F('export_date', 'Export Date', 'date'), F('import_date', 'Import Date', 'date')],
     mappings: [F('entry_id', 'Entry ID', 'number'), F('song_id', 'Song ID', 'number'), F('status', 'Status', 'enum', 'status'), F('match_method', 'Method', 'enum', 'method'), F('category', 'Category', 'enum', 'category')],
-    'entry-groups': [F('id', 'ID', 'number'), F('title', 'Title'), F('artist', 'Artist'), F('album', 'Album'), F('release_date', 'Release date', 'date')],
+    'entry-groups': [F('id', 'ID', 'number'), F('title', 'Title'), F('artist', 'Artist'), F('album', 'Album'), F('release_date', 'Release date', 'date'), M('entry-groups')],
     issues: [F('id', 'ID', 'number'), F('issue_type', 'Issue Type', 'enum', 'issue')],
     history: [F('id', 'ID', 'number'), F('table_name', 'Table'), F('operation', 'Operation'), F('changed_at', 'Date', 'date')]
   };
@@ -21,7 +31,7 @@
       const saved = typeof raw === 'string' ? JSON.parse(raw) : raw;
       if (!saved || !/^1\.\d+$/.test(saved.version)) return base;
       const value = { ...base, ...saved, version: base.version };
-      if (!fields[value.view] && !['settings', 'gallery'].includes(value.view)) value.view = 'songs';
+      if (!fields[value.view] && !['settings', 'gallery', 'stats'].includes(value.view)) value.view = 'songs';
       if (!['entry-groups', 'mappings'].includes(value.mappingMode)) value.mappingMode = 'entry-groups';
       if (!['original', 'english', 'chinese'].includes(value.language)) value.language = 'original';
       if (!['blue', 'red', 'orange', 'green', 'purple'].includes(value.theme)) value.theme = 'blue';
@@ -89,7 +99,7 @@
     // The sum of successive intervals equals the elapsed time since the first tap.
     return { taps, bpm: taps.length < 2 ? bpm : Math.round(60000 * (taps.length - 1) / (now - taps[0])) };
   }
-  const api = { fields, sortFields, defaults, restore, duration, title, locales, role, tapBpm, editMetadata };
+  const api = { fields, sortFields, missing, defaults, restore, duration, title, locales, role, tapBpm, editMetadata };
   if (typeof module !== 'undefined') module.exports = api;
   else root.PortalModel = api;
 })(globalThis);

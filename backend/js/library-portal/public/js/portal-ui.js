@@ -8,7 +8,7 @@ let portalRequest = 0;
 let portalConnection = null;
 let portalDetailRequest = 0;
 const resourceTables = { countries: 'country', albums: 'album', artists: 'artist', songs: 'song', entries: 'entry', sources: 'source' };
-const resourceNames = { countries: 'Countries', albums: 'Albums', artists: 'Artists', songs: 'Songs', entries: 'Entries', sources: 'Sources', mappings: 'Mapping', 'entry-groups': 'Mapping', issues: 'Issues', history: 'History', gallery: 'Gallery', settings: 'Settings' };
+const resourceNames = { countries: 'Countries', albums: 'Albums', artists: 'Artists', songs: 'Songs', entries: 'Entries', sources: 'Sources', mappings: 'Mapping', 'entry-groups': 'Mapping', issues: 'Issues', history: 'History', gallery: 'Gallery', stats: 'Stats', settings: 'Settings' };
 const navIcons = {
   countries: '<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18M5 6h14M5 18h14"/>',
   gallery: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8" cy="8" r="2"/><path d="m3 17 6-6 4 4 3-3 5 5"/>',
@@ -20,6 +20,7 @@ const navIcons = {
   mappings: '<path d="M8 8l8 8M8 16l8-8"/><path d="M2 2h6v6H2zM16 2h6v6h-6zM2 16h6v6H2zM16 16h6v6h-6z"/>',
   issues: '<path d="m12 3 10 18H2Z M12 9v5M12 17v1"/>',
   history: '<path d="M3 11a9 9 0 1 1 2 7M3 4v7h7M12 7v6l4 2"/>',
+  stats: '<path d="M3 21h18"/><rect x="5" y="12" width="3" height="6"/><rect x="10.5" y="5" width="3" height="13"/><rect x="16" y="9" width="3" height="9"/>',
   settings: '<path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="10" cy="18" r="2"/>',
   logout: '<path d="M9 3H3v18h6M8 12h13m-5-5 5 5-5 5"/>'
 };
@@ -48,6 +49,7 @@ function portalClearSelection() {
   portalReturnToList(false);
   portalDetailRequest++;
   stopDetailAudio();
+  stopSectionAudio(); // Navigation, Reload and Logout rebuild or leave the Gallery sections.
   state.selectedKey = null;
   state.selectedGroups.clear(); state.selectedIssues.clear(); state.selectedMappings.clear();
   state.groupSelectionAnchorIndex = state.issueSelectionAnchorIndex = state.selectionAnchorIndex = null;
@@ -220,7 +222,7 @@ renderSidebar = function () {
   const resource = portalResource;
   const countKey = (key) => key === 'mappings' ? portalPreferences.mappingMode : key === 'issues' && !portalPreferences.showResolvedIssueCount ? 'unresolvedIssues' : key;
   const item = (key, label, count = null) => `<button type="button" class="nav-item${(key === resource || (key === 'mappings' && resource === 'entry-groups')) ? ' active' : ''}" data-resource="${key}" aria-label="${label}" title="${label}"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true">${navIcons[key]}</svg></span><span class="nav-label">${label}</span>${count === null ? '' : `<span class="nav-count">${count}</span>`}</button>`;
-  $('sidebar-nav').innerHTML = '<hr class="nav-divider">' + ['albums', 'artists', 'songs', 'countries', 'entries', 'sources', 'mappings', 'issues', 'history'].map((key) => `${key === 'mappings' ? '<hr class="nav-divider">' : ''}${item(key, ({ countries: 'Country', albums: 'Album', artists: 'Artist', songs: 'Song', entries: 'Entry', sources: 'Source', mappings: 'Mapping', issues: 'Issue', history: 'History' })[key], state.summary?.[countKey(key)] || 0)}`).join('') + `<div class="nav-bottom">${item('gallery', 'Gallery')}${item('settings', 'Settings')}${item('logout', 'Logout')}</div>`;
+  $('sidebar-nav').innerHTML = '<hr class="nav-divider">' + ['albums', 'artists', 'songs', 'countries', 'entries', 'sources', 'mappings', 'issues', 'history'].map((key) => `${key === 'mappings' ? '<hr class="nav-divider">' : ''}${item(key, ({ countries: 'Country', albums: 'Album', artists: 'Artist', songs: 'Song', entries: 'Entry', sources: 'Source', mappings: 'Mapping', issues: 'Issue', history: 'History' })[key], state.summary?.[countKey(key)] || 0)}`).join('') + `<div class="nav-bottom">${item('gallery', 'Gallery')}${item('stats', 'Stats')}${item('settings', 'Settings')}${item('logout', 'Logout')}</div>`;
   $('sidebar-nav').querySelectorAll('[data-resource]').forEach((button) => button.onclick = async () => {
     try {
       portalSetMobileMenu(false, false);
@@ -253,10 +255,13 @@ async function portalNavigate(resource, candidate = null) {
   $('portal-title').textContent = resourceNames[resource];
   const settings = resource === 'settings';
   const gallery = resource === 'gallery';
+  const stats = resource === 'stats';
   $('results').classList.toggle('gallery-view', gallery);
+  $('results').classList.toggle('stats-view', stats);
   $('results').classList.toggle('table-view', Boolean(resourceTables[resource]) || resource === 'history');
   for (const id of ['portal-query', 'portal-pagination', 'portal-reload']) $(id).classList.toggle('hidden', settings);
-  $('portal-pagination').classList.toggle('hidden', settings || gallery);
+  $('portal-query').classList.toggle('hidden', settings || stats);
+  $('portal-pagination').classList.toggle('hidden', settings || gallery || stats);
   $('portal-filter').classList.toggle('hidden', gallery);
   $('gallery-grouping').classList.toggle('hidden', !gallery);
   $('gallery-sort').classList.toggle('hidden', !gallery);
@@ -272,6 +277,7 @@ async function portalNavigate(resource, candidate = null) {
     state.currentView = { type: 'settings', key: 'settings', label: 'Settings' };
     portalPreferences.view = resource; portalSave(); renderSidebar(); portalSettings(); return;
   }
+  if (stats) return portalLoadStats(request);
   $('portal-search').value = prefs.search;
   if (gallery) return portalLoadGallery(prefs, request);
   if (!candidate) $('results').innerHTML = '<p class="meta">Loading…</p>';
@@ -327,13 +333,14 @@ showTableDetail = async function (table, id) {
 };
 
 function portalRuleHtml(rule, index, sorting, resource = portalResource, extraSortFields = PortalModel.sortFields[resource] || []) {
-  const catalog = [...PortalModel.fields[resource], ...(sorting ? extraSortFields : [])].filter((f) => !sorting || f.type !== 'relation');
+  const catalog = [...PortalModel.fields[resource], ...(sorting ? extraSortFields : [])].filter((f) => !sorting || !['relation', 'missing'].includes(f.type));
   const field = catalog.find((f) => f.key === rule.field) || catalog[0];
-  const options = PortalEnums[field.options] || {};
+  // Missing carries its own option labels (one per Library care check); other choices come from the enums.
+  const options = field.type === 'missing' ? field.options : PortalEnums[field.options] || {};
   let control;
   if (sorting) control = `<select data-direction>${renderEnumOptions({ asc: 'Ascending', desc: 'Descending' }, rule.direction || 'asc')}</select><button data-up aria-label="Move sort up">↑</button><button data-down aria-label="Move sort down">↓</button>`;
   else if (field.type === 'flag') control = renderFlagDropdown(options, rule.value || '0', 'data-filter-flags');
-  else if (field.type === 'enum') control = `<select data-value>${renderEnumOptions(options, rule.value ?? Object.keys(options)[0])}</select>`;
+  else if (field.type === 'enum' || field.type === 'missing') control = `<select data-value>${renderEnumOptions(options, rule.value ?? Object.keys(options)[0])}</select>`;
   else if (field.type === 'relation') control = `<select data-value>${renderEnumOptions({ true: 'Yes', false: 'No' }, rule.value ?? 'true')}</select>`;
   else {
     const operators = field.type === 'text' ? { is: 'is', isNot: 'is not', contains: 'contains', notContains: 'not contains', matches: 'matches' } : { gt: '>', gte: '≥', eq: '=', ne: '≠', lte: '≤', lt: '<' };

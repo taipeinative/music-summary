@@ -78,3 +78,43 @@ test('Gallery years include all actual years, newest decades first, with missing
   const counts = new Map(['unknown', 'year:2019', 'decade:2010', 'year:2023', 'year:2026', 'decade:2020'].map((key) => [key, 1]));
   assert.deepEqual(Gallery.groups('year', counts).map((g) => g.label), ['2020s', '2026', '2023', '2010s', '2019', 'Unknown']);
 });
+
+test('Gallery section queue follows card order, expands albums and artists, skips blank previews and dedupes songs', { skip: !process.env.PORTAL_TEST_DB }, async () => {
+  const fixture = await require('./database-fixture').createFixture();
+  const { app, database } = require('../server');
+  database.configStore.readDatabaseConfig = async () => fixture.config;
+  await database.connect(fixture.config);
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  const queue = async (params) => {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/v1/gallery/queue?${new URLSearchParams(params)}`);
+    return { status: response.status, data: await response.json() };
+  };
+  const songIds = (result) => result.data.tracks.map((track) => track.songId);
+  try {
+    await fixture.pool.query(`UPDATE songs SET audio = 'https://example.test/p/' || song_id || '.m4a';
+      UPDATE songs SET audio = '   ' WHERE song_id = 3;
+      INSERT INTO album_tracks VALUES(1,5,2,1),(1,4,1,2),(1,3,1,3);
+      INSERT INTO albums(album_type,disc_count) VALUES(2,1);
+      INSERT INTO album_titles(album_id,locale,title,normalized_title,fallback) VALUES(2,1,'Zeta Album','zeta album',true);
+      INSERT INTO album_tracks VALUES(2,4,1,1),(2,6,1,2);`);
+    const songs = await queue({ mode: 'songs', groupBy: 'vocal', group: '4', filters: JSON.stringify([{ field: 'id', operator: 'lte', value: '8' }]), sort: JSON.stringify([{ field: 'id', direction: 'desc' }]) });
+    assert.equal(songs.status, 200, JSON.stringify(songs.data));
+    assert.deepEqual(songIds(songs), [8, 7, 6, 5, 4, 2, 1]);
+    assert.equal(songs.data.total, 7);
+    assert.equal(songs.data.tracks[0].audio, 'https://example.test/p/8.m4a');
+    assert.equal(songs.data.tracks[0].title, 'Song 8');
+    // Albums play in card order (title ascending), each in disc/track order; song 4 appears once.
+    assert.deepEqual(songIds(await queue({ mode: 'albums', groupBy: 'type', group: '2' })), [1, 4, 5, 6]);
+    assert.deepEqual(songIds(await queue({ mode: 'albums', groupBy: 'type', group: '2', sort: JSON.stringify([{ field: 'id', direction: 'desc' }]) })), [4, 6, 1, 5]);
+    // Artists A, B, C share songs 1-3; each song is queued once and song 3 has no usable preview.
+    assert.deepEqual(songIds(await queue({ mode: 'artists', groupBy: 'tag', group: '1' })), [1, 2]);
+    assert.deepEqual((await queue({ mode: 'songs', groupBy: 'vocal', group: 'missing' })).data.tracks, []);
+    assert.equal((await queue({ mode: 'songs', groupBy: 'vocal' })).status, 400);
+    assert.equal((await queue({ mode: 'songs', groupBy: 'type', group: '2' })).status, 400);
+    assert.equal((await fixture.pool.query('SELECT count(*)::int AS n FROM change_log')).rows[0].n, 0);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await database.close(); await fixture.dispose();
+  }
+});

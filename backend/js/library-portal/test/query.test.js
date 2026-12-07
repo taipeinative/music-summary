@@ -52,3 +52,31 @@ test('Entry Group Status accepts only its enum and binds group predicates indepe
   }
   for (const value of ['INVALID', "CONFIRMED' OR true --", '', null]) assert.throws(() => compile('entries', { filters: [{ field: 'group_status', value }] }), /Invalid Group Status/);
 });
+test('Missing filter selects rows that fail a Library care check, using the shared SQL', () => {
+  const { missingPredicate } = require('../src/care');
+  const where = (resource, value, extra = {}) => compile(resource, { filters: JSON.stringify([{ field: 'missing', operator: 'eq', value }]), ...extra });
+  const songs = where('songs', 'authority');
+  assert.equal(songs.where, `WHERE ${missingPredicate('songs', 'authority')}`);
+  assert.match(songs.where, /NOT COALESCE\(\(EXISTS \(SELECT 1 FROM song_authorities x WHERE x\.song_id = p\.song_id\)\), false\)/);
+  assert.deepEqual(songs.params, [], 'Option keys pick fixed SQL; nothing user-typed reaches the query');
+  // A scoped check also requires the scope: confirmed groups lacking a canonical song.
+  assert.match(where('entry-groups', 'confirmed_song', { includeConfirmed: 'true' }).where, /\(p\.status = 1\) AND NOT COALESCE\(\(p\.canonical_song_id IS NOT NULL\), false\)/);
+  // Combines with other filters (AND), and two Missing rules mean both checks fail.
+  const both = compile('albums', { filters: JSON.stringify([{ field: 'missing', value: 'authority' }, { field: 'missing', value: 'artwork' }, { field: 'id', operator: 'gt', value: '5' }]) });
+  assert.equal(both.where.split(' AND NOT ').length, 3);
+  assert.match(both.where, /p\.id > \$1$/);
+  // Every option of every list compiles.
+  const { fields } = require('../public/js/portal-model');
+  for (const [resource, catalog] of Object.entries(fields)) for (const field of catalog.filter((f) => f.type === 'missing')) {
+    for (const value of Object.keys(field.options)) assert.ok(where(resource, value).where.includes('NOT COALESCE'), `${resource}:${value}`);
+  }
+  // Rejections: an option from another list, unknown or prototype keys, other operators, sorting, lists without Missing.
+  for (const [resource, value] of [['songs', 'tracks'], ['albums', 'genre'], ['songs', 'toString'], ['songs', '__proto__'], ['songs', ''], ['songs', 'authority; DROP TABLE songs']]) {
+    assert.throws(() => where(resource, value), /Invalid Missing filter/, `${resource}:${value}`);
+  }
+  assert.throws(() => compile('songs', { filters: JSON.stringify([{ field: 'missing', operator: 'ne', value: 'authority' }]) }), /Invalid Missing filter/);
+  assert.throws(() => compile('songs', { sort: JSON.stringify([{ field: 'missing', direction: 'asc' }]) }), /Invalid sort/);
+  for (const resource of ['mappings', 'issues', 'sources', 'history']) assert.throws(() => where(resource, 'reviewed'), /Unknown filter field/, resource);
+  assert.equal(missingPredicate('songs', 'nope'), null);
+  assert.equal(missingPredicate('mappings', 'reviewed'), null, 'Mappings use the Status filter instead');
+});

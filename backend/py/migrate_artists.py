@@ -132,6 +132,9 @@ def main():
             create(conn, ARTIST_AUTHORITIES_TABLE)
             create(conn, ARTIST_RELATIONS_TABLE)
             create(conn, ARTIST_TITLES_TABLE)
+            create(conn, COUNTRIES_TABLE)
+            create(conn, COUNTRY_TITLES_TABLE)
+            create(conn, ARTIST_COUNTRIES_TABLE)
 
             apple_to_db_map = {}
             for artist in artists:

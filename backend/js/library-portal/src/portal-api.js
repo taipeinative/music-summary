@@ -1,6 +1,7 @@
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { compile, rules } = require('./query');
 const { registerGallery } = require('./gallery');
+const { registerStats } = require('./stats');
 const { registerCountries } = require('./countries');
 const { groupSql } = require('./hydrate');
 const { fields, sortFields } = require('../public/js/portal-model');
@@ -76,6 +77,7 @@ function registerPortal(deps) {
   });
   app.use(requireAudit);
   registerGallery({ ...deps, baseSql, title, titleOrder });
+  registerStats({ ...deps, title, titleOrder });
   registerCountries({ ...deps, titleOrder });
   app.get('/api/v1/summary', async (_req, res) => {
     try {
