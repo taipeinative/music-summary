@@ -123,6 +123,9 @@ def _format_summary_lines(summary: dict) -> list[str]:
         f'>   Pending mappings: {summary["pending_mappings"]}',
         f'>   Fuzzy candidates: {summary["fuzzy_candidates"]}',
         f'>   New-song groups: {summary["new_song_groups"]}',
+        f'>   Joined existing entry groups: {summary.get("joined_entry_groups", 0)} '
+        f'({summary.get("existing_group_entries", 0)} entries)',
+        f'>   Song candidates from confirmed entry groups: {summary.get("existing_song_candidates", 0)}',
         f'>   Unreviewed A entry matches: {summary["unreviewed_entry_matches"]}',
         f'>   No canonical candidate: {summary["no_candidates"]}',
         f'>   Review issues planned: {summary["planned_issues"]}',
@@ -145,6 +148,8 @@ def _format_summary_lines(summary: dict) -> list[str]:
         lines.append('>   New-song groups:')
         for group in summary['groups']:
             group_label = f'group {group["group_id"]}; ' if group['group_id'] is not None else ''
+            if group['group_id'] is None and group.get('existing_group_id') is not None:
+                group_label = f'joins group {group["existing_group_id"]}; '
             issue_label = f'; issues {group["issue_ids"]}' if group.get('issue_ids') else ''
             lines.append(
                 f'>     {group_label}entries {group["entry_ids"]}; '
@@ -183,7 +188,7 @@ def _write_summary_log(summary: dict, started_at: datetime, finished_at: datetim
     log_path = log_path.resolve()
     log_path.parent.mkdir(parents = True, exist_ok = True)
 
-    previous_path = log_path.with_name('match-prev.log')
+    previous_path = log_path.with_name(f'{log_path.stem}-prev{log_path.suffix}')
     if log_path.exists():
         log_path.replace(previous_path)
 

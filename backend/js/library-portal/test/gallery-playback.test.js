@@ -103,7 +103,8 @@ test('Section button pauses and resumes; another section, detail audio and navig
   assert.ok(!first.classes.has('is-active'));
   assert.equal(FakeAudio.created.at(-1).src, 'https://example.test/9.m4a');
 
-  const detailButton = { ...fakeButton(), closest: () => ({ dataset: { audioUrl: 'https://example.test/detail.m4a' }, querySelector: () => null }) };
+  const detailButton = { ...button(), closest: () => ({ dataset: { audioUrl: 'https://example.test/detail.m4a' }, querySelector: () => null }) };
+  detailButton.style.owner = detailButton;
   context.toggleDetailAudio(detailButton);
   assert.equal(run('portalGalleryPlayer'), null);
   assert.ok(FakeAudio.created[1].paused);

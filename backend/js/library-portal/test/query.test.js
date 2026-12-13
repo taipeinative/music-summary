@@ -20,6 +20,9 @@ test('Preferences reset major versions and retain values while filling minor def
   assert.equal(value.autoEditMetadata, false);
   assert.equal(restore({ version: '1.1', autoEditMetadata: true }).autoEditMetadata, true);
   assert.equal(restore({ version: '1.1', autoEditMetadata: 'false' }).autoEditMetadata, false);
+  assert.equal(value.highContrast, false, 'Older saved preferences start without high contrast');
+  assert.equal(restore({ version: '1.3', highContrast: true }).highContrast, true);
+  assert.equal(restore({ version: '1.3', highContrast: 'true' }).highContrast, false);
   assert.equal(restore({ version: '1.1', view: 'gallery' }).view, 'gallery');
 });
 test('Multilingual selection follows the exact fallback chains', () => {

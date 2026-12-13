@@ -321,8 +321,9 @@ test('Stats release years split into clusters at long gaps and keep the axis rul
   const years = run(`portalStatsYears(${JSON.stringify(sample.years)}, 1)`);
   assert.equal(count(years, /class="stats-column[ "]/g), 4, 'Missing years inside a cluster are drawn as empty columns');
   assert.equal(count(years, /stats-break/g), 0);
-  assert.match(years, /is-peak" tabindex="0" role="img" aria-label="2023: 5 songs"/);
-  assert.match(years, /aria-label="2021: 0 songs"[^>]*><span class="stats-column-bar" style="height: 0">/);
+  assert.match(years, /is-peak" tabindex="0" role="button" data-stats-open="year:2023" aria-label="2023: 5 songs, open details"/);
+  assert.match(years, /role="img" aria-label="2021: 0 songs"[^>]*><span class="stats-column-bar" style="height: 0">/, 'Empty years do not open details');
+  assert.ok(!years.includes('data-stats-open="year:2021"'));
   assert.match(years, /<td>Unknown<\/td><td>1<\/td>/);
   // Classical outliers: two small far-apart clusters share one sparse segment, then a break, then the dense era.
   const spread = [{ year: 1790, total: 1 }, { year: 1791, total: 1 }, { year: 1850, total: 1 }];
@@ -335,18 +336,50 @@ test('Stats release years split into clusters at long gaps and keep the axis rul
   assert.match(html, /<b>1990–2025<\/b><span>350 songs<\/span>/);
   assert.match(html, /aria-label="2000: 0 songs"/);
   assert.ok(!html.includes('aria-label="1800: 0 songs"'), 'Sparse segments list only years with songs');
-  assert.match(html, /aria-label="1790: 1 song"[^>]*><span class="stats-column-bar" style="height: max\(2px, /, 'Non-empty bars stay visible');
+  assert.match(html, /aria-label="1790: 1 song, open details"[^>]*><span class="stats-column-bar" style="height: max\(2px, /, 'Non-empty bars stay visible');
   assert.match(run(`portalStatsYearsNote(${JSON.stringify(spread)}, 2)`), /Gaps longer than 10 years are cut from the axis; small clusters show only years with songs\. 2 songs without a release date\./);
   // Two dense clusters are both kept whole, separated by a break.
   const two = JSON.parse(run('JSON.stringify(portalStatsClusters([{ year: 1960, total: 50 }, { year: 1962, total: 50 }, { year: 2000, total: 50 }]))'));
   assert.deepEqual(two.map((s) => [s.sparse, s.columns.length]), [[false, 3], [false, 1]]);
 });
 
-test('Stats is a restorable view placed between Gallery and Settings', () => {
+test('Release year details: tiles, artists, albums with Show all, song cards and year steps', () => {
+  const run = renderer();
+  const tiles = run(`portalYearSummary({ songs: 12, dated: 48, albums: 3, length_ms: 2 * 3600000 + 5 * 60000, plays: 1234 })`);
+  assert.match(tiles, /<dt>Songs<\/dt><dd>12<\/dd><dd class="year-tile-sub">25% of dated songs<\/dd>/);
+  assert.match(tiles, /<dt>Albums<\/dt><dd>3<\/dd>/);
+  assert.match(tiles, /<dt>Length<\/dt><dd>2 h 5 m<\/dd>/);
+  assert.match(tiles, /<dt>Plays<\/dt><dd>1,234<\/dd>/);
+  const artists = run(`portalYearArtists([{ artist_id: 7, title: '<b>A</b>', artwork: null, songs: 3 }, { artist_id: 8, title: null, songs: 1 }])`);
+  assert.match(artists, /data-year-artist="7"[^>]*aria-label="&lt;b&gt;A&lt;\/b&gt;, 3 songs"><span class="year-artist-name">&lt;b&gt;A&lt;\/b&gt;<\/span><span class="year-artist-count">3 songs<\/span>/);
+  assert.match(artists, /Artist 8<\/span><span class="year-artist-count">1 song</);
+  assert.match(run('portalYearArtists([])'), /No credited artists/);
+  const albums = Array.from({ length: 10 }, (_, i) => ({ album_id: i + 1, title: `Album ${i + 1}`, artists: 'X', album_type: 2, release_date: '2020-01-0' + (i % 9 + 1), tracks: i ? 2 : 1 }));
+  const short = run(`portalYearAlbums(${JSON.stringify(albums)})`);
+  assert.equal(count(short, /data-year-album=/g), 8, 'Only the first albums show until Show all');
+  assert.match(short, /data-year-all-albums>Show all 10 albums</);
+  assert.match(short, /Album · 2020-01-01 · 1 track</);
+  const all = run(`portalYearAlbums(${JSON.stringify(albums)}, true)`);
+  assert.equal(count(all, /data-year-album=/g), 10);
+  assert.ok(!all.includes('data-year-all-albums'));
+  assert.match(run('portalYearAlbums([])'), /No albums released this year/);
+  const played = run(`portalYearSongCard({ song_id: 5, title: 'S', artists: 'A, B', release_date: '2020-03-04', duration: 200000, audio: ' https://a.test/x.m4a ', plays: 1 })`);
+  assert.match(played, /data-year-song="5">S<\/button><div class="detail-mini-meta">A, B<\/div><div class="detail-mini-meta">2020-03-04 · 3:20 · 1 play<\/div>/);
+  assert.match(played, /data-audio-url="https:\/\/a.test\/x.m4a"/);
+  const silent = run(`portalYearSongCard({ song_id: 6, title: null, artists: null, release_date: '2020-03-04', duration: null, audio: null, plays: null })`);
+  assert.match(silent, />Song 6<\/button><div class="detail-mini-meta">2020-03-04 · no play data<\/div>/);
+  assert.ok(!silent.includes('data-detail-audio-player'));
+  assert.match(run("portalYearStep(2019, 'Previous year,', 'previous')"), /data-year-step="2019" aria-label="Previous year, 2019" title="2019">‹ 2019</);
+  assert.match(run("portalYearStep(null, 'Next year,', 'next')"), /disabled aria-label="No next year">›</);
+  const source = fs.readFileSync(path.join(__dirname, '../public/js/portal-ui.js'), 'utf8');
+  assert.match(source, /if \(table === 'year'\) \{ portalDetailRequest\+\+; stopDetailAudio\(\); return await portalYearDetail\(id, request\); \}/);
+});
+
+test('Stats is a restorable view placed between Gallery and Tools', () => {
   const PortalModel = require('../public/js/portal-model');
   assert.equal(PortalModel.restore({ version: '1.3', view: 'stats' }).view, 'stats');
   const source = fs.readFileSync(path.join(__dirname, '../public/js/portal-ui.js'), 'utf8');
-  assert.match(source, /item\('gallery', 'Gallery'\)\}\$\{item\('stats', 'Stats'\)\}\$\{item\('settings', 'Settings'\)\}/);
+  assert.match(source, /item\('gallery', 'Gallery'\)\}\$\{item\('stats', 'Stats'\)\}\$\{item\('tools', 'Tools'\)\}\$\{item\('settings', 'Settings'\)\}/);
 });
 
 test('Stats API reports plays, rankings by count and by length, locations and care read-only', { skip: !process.env.PORTAL_TEST_DB }, async () => {
@@ -389,9 +422,13 @@ test('Stats API reports plays, rankings by count and by length, locations and ca
     assert.deepEqual(ranks(plays.albums, 'id', 'value', 'songs', 'sub'), [[1, 9, 1, 'A, C, B']]);
     assert.deepEqual(ranks(plays.countries, 'id', 'title', 'value', 'songs'), [['JP', 'Japan', 29, 3], ['TW', 'Taiwan', 29, 2]]);
     // Group rankings use the Gallery grouping: song 1 is Chinese, English and Japanese; songs 2 and 3 are undefined.
-    assert.deepEqual(ranks(plays.languages, 'key', 'value', 'songs')[0], ['undefined', 20, 2]);
+    assert.deepEqual(ranks(plays.languages, 'key', 'value')[0], ['undefined', 20]);
     assert.deepEqual(new Set(plays.languages.slice(1).map((row) => `${row.key}:${row.value}`)), new Set(['chinese:9', 'english:9', 'japanese:9']));
     for (const dimension of ['genres', 'vocals', 'media']) for (const row of plays[dimension]) assert.ok(row.label && row.value > 0, dimension);
+    // Song counts in played rankings include songs without play data, so they match the Song counts section.
+    const undefinedSongs = data.counts.songs.languages.find((row) => row.key === 'undefined').value;
+    assert.ok(undefinedSongs > 2);
+    assert.equal(plays.languages[0].songs, undefinedSongs, 'Songs without play counts still count as credits');
     // By length: plays × duration (song i lasts 180000 + i ms).
     const song1 = 9 * 180001, song2 = 20 * 180002;
     const time = data.played.time;
@@ -497,6 +534,43 @@ test('Stats API reports plays, rankings by count and by length, locations and ca
       assert.ok(care[entity][key] > 0 && care[entity][key] < care[entity].total, `${entity}.${key} is partial in the fixture`);
     }
     assert.equal((await get('/api/v1/stats', { language: 'english' })).data.played.plays.songs[1].title, 'English Song');
+    // Release year details: move two songs out of 2024 so years have neighbours; songs 1–3 carry plays.
+    await fixture.pool.query("UPDATE songs SET release_date = '2020-05-06' WHERE song_id = 4; UPDATE songs SET release_date = '2031-01-01' WHERE song_id = 5; UPDATE songs SET release_date = '2024-01-01' WHERE song_id = 9; UPDATE songs SET audio = ' https://a.test/2.m4a ' WHERE song_id = 2");
+    const year = (await get('/api/v1/stats/years/2024')).data;
+    assert.equal(year.year, 2024);
+    assert.equal(year.songs, 123);
+    assert.equal(year.dated, 125);
+    assert.equal(year.length_ms, 125 * 180000 + (125 * 126) / 2 - 180004 - 180005);
+    assert.equal(year.plays, 29);
+    assert.equal(year.albums, 1);
+    assert.deepEqual([year.previous, year.next], [2020, 2031]);
+    assert.deepEqual(ranks(year.artists, 'artist_id', 'songs'), [[1, 3], [3, 3], [2, 2]], 'Top artists count each song once, ties by ID');
+    assert.deepEqual(ranks(year.albums_list, 'album_id', 'album_type', 'release_date', 'tracks'), [[1, 2, '2024-01-02', 1]]);
+    assert.ok(year.albums_list[0].artists && year.albums_list[0].title);
+    const edge = (await get('/api/v1/stats/years/2020')).data;
+    assert.deepEqual([edge.songs, edge.albums, edge.previous, edge.next, edge.albums_list.length], [1, 0, null, 2024, 0]);
+    // Songs page by release date, then ID, and cover the year exactly once.
+    const pages = [];
+    let after = 0;
+    while (after !== null) {
+      const page = (await get(`/api/v1/stats/years/2024/songs`, { after })).data;
+      assert.equal(page.total, 123);
+      assert.ok(page.rows.length <= 25);
+      pages.push(...page.rows);
+      after = page.nextCursor;
+    }
+    assert.equal(pages.length, 123);
+    assert.equal(new Set(pages.map((row) => row.song_id)).size, 123);
+    assert.deepEqual(pages.slice(0, 3).map((row) => row.song_id), [9, 1, 2], 'Earlier release dates come first');
+    assert.deepEqual(pages.slice(1, 4).map((row) => [row.song_id, row.plays]), [[1, 9], [2, 20], [3, 0]]);
+    assert.equal(pages[0].plays, null, 'Songs without a snapshot have no plays');
+    assert.equal(pages[2].audio, 'https://a.test/2.m4a');
+    assert.ok(pages.every((row) => !String(row.song_id).match(/^[45]$/)));
+    for (const [route, status] of [['/api/v1/stats/years/1999', 404], ['/api/v1/stats/years/abc', 400], ['/api/v1/stats/years/12345', 400]]) {
+      assert.equal((await get(route)).status, status, route);
+    }
+    assert.equal((await get('/api/v1/stats/years/2024/songs', { after: '-1' })).status, 400);
+    assert.equal((await get('/api/v1/stats/years/2024/songs', { after: '500' })).data.rows.length, 0);
     assert.equal((await fixture.pool.query('SELECT count(*)::int AS n FROM change_log')).rows[0].n, before, 'Stats never writes the changelog');
   } finally {
     await new Promise((resolve) => server.close(resolve));

@@ -307,6 +307,43 @@ def get_confirmed_entry_mapping(connection: psycopg.Connection, entry_id: int) -
         row = cur.fetchone()
         return int(row[0]) if row else None
 
+def get_entry_group_members(connection: psycopg.Connection) -> list[dict[str, Any]]:
+    '''
+    Return every member entry of pending and confirmed entry groups.
+
+    Rejected groups are skipped so a reviewer's rejection is never reused.
+    '''
+    with connection.cursor() as cur:
+        cur.execute("""--sql
+            SELECT
+                eg.group_id,
+                eg.status,
+                eg.canonical_song_id,
+                e.entry_id,
+                e.raw_title,
+                e.raw_artist,
+                e.raw_duration
+            FROM entry_group eg
+            JOIN entry_group_entries ege
+              ON ege.group_id = eg.group_id
+            JOIN entries e
+              ON e.entry_id = ege.entry_id
+            WHERE eg.status <> %s
+            ORDER BY eg.group_id, e.entry_id
+        """, (DBGroupStatus.REJECTED.value, ))
+        return [
+            {
+                'group_id': int(row[0]),
+                'status': int(row[1]),
+                'canonical_song_id': int(row[2]) if row[2] is not None else None,
+                'entry_id': int(row[3]),
+                'raw_title': row[4] or '',
+                'raw_artist': row[5] or '',
+                'raw_duration': int(row[6]),
+            }
+            for row in cur.fetchall()
+        ]
+
 def get_entry_mapping(connection: psycopg.Connection, entry_id: int, song_id: int) -> dict[str, Any] | None:
     with connection.cursor() as cur:
         cur.execute("""--sql

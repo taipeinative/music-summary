@@ -2,6 +2,7 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 const { compile, rules } = require('./query');
 const { registerGallery } = require('./gallery');
 const { registerStats } = require('./stats');
+const { registerTools } = require('./tools');
 const { registerCountries } = require('./countries');
 const { groupSql } = require('./hydrate');
 const { fields, sortFields } = require('../public/js/portal-model');
@@ -15,6 +16,26 @@ function titleOrder(locale = 'locale', fallback = 'fallback') {
 }
 function title(type, id) {
   return `(SELECT title FROM ${type}_titles WHERE ${type}_id = ${id} ORDER BY ${titleOrder()} LIMIT 1)`;
+}
+// Preview tracks of one album or artist, in play order: an album by disc and track number, an artist's credited songs
+// (any role) by release date, unknown dates last. Same order as the Gallery queue (src/gallery.js queueExpansion).
+const previewQueue = {
+  albums: { join: 'album_tracks t JOIN songs s ON s.song_id = t.song_id', key: 't.album_id', order: 't.disc_number, t.track_number, s.song_id' },
+  artists: { join: 'song_artists t JOIN songs s ON s.song_id = t.song_id', key: 't.artist_id', order: 's.release_date NULLS LAST, s.song_id' }
+};
+// One preview track per listed album, artist or song, for the play button before its ID in the tables: the first
+// track of the queue above. Only the shown page is looked up.
+const previewSql = {
+  albums: `SELECT DISTINCT ON (t.album_id) t.album_id AS id, btrim(s.audio) AS audio FROM album_tracks t JOIN songs s ON s.song_id = t.song_id
+    WHERE t.album_id = ANY($1::bigint[]) AND NULLIF(btrim(s.audio), '') IS NOT NULL ORDER BY t.album_id, t.disc_number, t.track_number, s.song_id`,
+  artists: `SELECT DISTINCT ON (t.artist_id) t.artist_id AS id, btrim(s.audio) AS audio FROM song_artists t JOIN songs s ON s.song_id = t.song_id
+    WHERE t.artist_id = ANY($1::bigint[]) AND NULLIF(btrim(s.audio), '') IS NOT NULL ORDER BY t.artist_id, s.release_date NULLS LAST, s.song_id`,
+  songs: `SELECT song_id AS id, btrim(audio) AS audio FROM songs WHERE song_id = ANY($1::bigint[]) AND NULLIF(btrim(audio), '') IS NOT NULL`
+};
+async function addPreviewAudio(client, resource, rows) {
+  if (!previewSql[resource] || !rows.length) return rows;
+  const found = new Map((await client.query(previewSql[resource], [rows.map((row) => row.id)])).rows.map((row) => [String(row.id), row.audio]));
+  return rows.map((row) => ({ ...row, preview_audio: found.get(String(row.id)) || null }));
 }
 function baseSql(resource, deps) {
   const { buildSongJoins, buildSongProjection } = deps;
@@ -78,7 +99,25 @@ function registerPortal(deps) {
   app.use(requireAudit);
   registerGallery({ ...deps, baseSql, title, titleOrder });
   registerStats({ ...deps, title, titleOrder });
+  registerTools({ ...deps, title });
   registerCountries({ ...deps, titleOrder });
+  // The table play button plays an album's or artist's first preview, then continues with the rest of these tracks.
+  for (const resource of Object.keys(previewQueue)) app.get(`/api/v1/${resource}/:id/previews`, async (req, res) => {
+    try {
+      if (!/^\d+$/.test(req.params.id)) return res.status(400).json({ message: `Invalid ${singular[resource]} ID.` });
+      const { join, key, order } = previewQueue[resource];
+      const rows = await database.transaction(async (client) => {
+        await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+        await client.query("SET LOCAL statement_timeout = '15s'");
+        return (await client.query(`SELECT s.song_id, btrim(s.audio) AS audio, ${title('song', 's.song_id')} AS title FROM ${join}
+          WHERE ${key} = $1 AND NULLIF(btrim(s.audio), '') IS NOT NULL ORDER BY ${order}`, [req.params.id])).rows;
+      }, { readOnly: true });
+      // A song on two discs of an album, or credited twice to an artist, plays once, at its first position.
+      const seen = new Set();
+      const tracks = rows.filter((row) => !seen.has(row.song_id) && seen.add(row.song_id)).map((row) => ({ songId: row.song_id, title: row.title, audio: row.audio }));
+      res.json({ id: Number(req.params.id), total: tracks.length, tracks });
+    } catch (error) { handleError(res, error); }
+  });
   app.get('/api/v1/summary', async (_req, res) => {
     try {
       const [row] = await queryDatabase(`SELECT (SELECT count(*)::int FROM entry_issues WHERE resolved_at IS NULL) AS "unresolvedIssues", ${Object.entries(resourceTables).map(([k, t]) => `(SELECT count(*)::int FROM ${t}) AS "${k}"`).join(', ')}`);
@@ -110,7 +149,7 @@ function registerPortal(deps) {
         const data = await client.query(`SELECT p.* ${from} ORDER BY ${query.order} LIMIT $${query.params.length + 1} OFFSET $${query.params.length + 2}`, [...query.params, query.pageSize, (page - 1) * query.pageSize]);
         const normalizer = ({ mappings: deps.normalizeMappingRow, issues: deps.normalizeIssueRow, 'entry-groups': deps.normalizeEntryGroupRow, history: deps.normalizeChangeLogRow })[resource];
         const unresolvedTotal = resource === 'issues' ? (await client.query('SELECT count(*)::int AS total FROM entry_issues WHERE resolved_at IS NULL')).rows[0].total : undefined;
-        return { page, pageSize: query.pageSize, pageCount, total, resourceTotal: allRows.rows[0].total, unresolvedTotal, rows: normalizer ? data.rows.map(normalizer) : data.rows, columns: resource === 'countries' ? ['country_code', 'title'] : TABLE_CONFIGS[singular[resource]]?.columns || [] };
+        return { page, pageSize: query.pageSize, pageCount, total, resourceTotal: allRows.rows[0].total, unresolvedTotal, rows: normalizer ? data.rows.map(normalizer) : await addPreviewAudio(client, resource, data.rows), columns: resource === 'countries' ? ['country_code', 'title'] : TABLE_CONFIGS[singular[resource]]?.columns || [] };
       });
       res.json(payload);
     } catch (error) { handleError(res, error); }
@@ -147,4 +186,4 @@ function registerPortal(deps) {
   for (const method of Object.keys(originals)) app[method] = originals[method];
   app.use('/api', (_req, res) => res.status(404).json({ message: 'Unknown API resource.' }));
 }
-module.exports = { registerPortal, titleOrder, baseSql, languageContext };
+module.exports = { registerPortal, titleOrder, baseSql, languageContext, previewSql, previewQueue, addPreviewAudio };

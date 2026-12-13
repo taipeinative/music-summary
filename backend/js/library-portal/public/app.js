@@ -265,6 +265,111 @@ function renderArtistRoleSelect(value, attributeName = 'data-artist-role') {
   `;
 }
 
+// The ring play button: Gallery sections, Tools rows, Album/Artist/Song table rows, the detail player and linked songs.
+// The ring fills with the track's progress while it is active (playing or paused). Only the edit panel's audio
+// field keeps its plain icon button (next to BPM). Size variants: is-small (rows), is-medium (linked songs).
+function renderRingPlayButton(label, attributes = '', extraClass = '') {
+  return `<button type="button" class="gallery-play${extraClass ? ` ${extraClass}` : ''}" ${attributes} title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}" style="--progress: 0"><svg class="gallery-play-ring" viewBox="0 0 36 36" aria-hidden="true"><circle class="gallery-play-track" cx="18" cy="18" r="16.5" pathLength="100"/><circle class="gallery-play-progress" cx="18" cy="18" r="16.5" pathLength="100"/></svg><span class="gallery-play-icon">${audioPlayIcon}</span></button>`;
+}
+// status: idle, loading, playing or paused. Idle empties the ring.
+function setRingPlayButton(button, status, label) {
+  if (!button) return;
+  const playing = status === 'playing';
+  button.classList.toggle('playing', playing);
+  button.classList.toggle('is-active', status !== 'idle');
+  button.setAttribute('aria-busy', String(status === 'loading'));
+  button.setAttribute('title', label);
+  button.setAttribute('aria-label', label);
+  const icon = button.querySelector('.gallery-play-icon');
+  if (icon) icon.innerHTML = playing ? audioPauseIcon : audioPlayIcon;
+  if (status === 'idle') button.style.setProperty('--progress', '0');
+}
+function setRingPlayProgress(button, audio) {
+  if (!button) return;
+  const duration = Number(audio?.duration);
+  const progress = Number.isFinite(duration) && duration > 0 ? (audio.currentTime / duration) * 100 : 0;
+  button.style.setProperty('--progress', String(Math.max(0, Math.min(progress, 100))));
+}
+
+// Previews from list rows (Tools entries, Album/Artist/Song table rows), one row at a time. A row plays its first preview
+// at once; with loadQueue (Album and Artist rows) the rest of its tracks are fetched meanwhile and play in order after it,
+// and the last one ends playback. Songs and Tools entries play one track. The player survives opening a row's details;
+// the Gallery, detail and edit players stop it (stopSectionAudio) and it stops them.
+let listAudioPlayer = null; // { button, audio, label, tracks, index, queue }
+const listAudioLabel = (status, label, detail = '') => `${status === 'playing' ? 'Pause' : status === 'paused' ? 'Resume' : 'Play'} preview of ${label}${detail ? ` (${detail})` : ''}`;
+// "2 of 9: Title" once the queue is known and has more than one track.
+function listAudioDetail(player) {
+  const track = player.tracks?.[player.index];
+  return track && player.tracks.length > 1 ? `${player.index + 1} of ${player.tracks.length}: ${track.title || `Song ${track.songId}`}` : '';
+}
+function stopListAudio() {
+  const player = listAudioPlayer;
+  listAudioPlayer = null;
+  if (!player) return;
+  player.audio.pause();
+  setRingPlayButton(player.button, 'idle', listAudioLabel('idle', player.label));
+}
+function playListTrack(player, url) {
+  if (listAudioPlayer !== player) return;
+  player.audio?.pause();
+  const audio = new Audio(url);
+  player.audio = audio;
+  const current = () => listAudioPlayer === player && player.audio === audio;
+  const next = () => { if (current()) playNextListTrack(player); };
+  player.button.style.setProperty('--progress', '0');
+  audio.addEventListener('timeupdate', () => { if (current()) setRingPlayProgress(player.button, audio); });
+  audio.addEventListener('ended', next, { once: true });
+  // A broken track is skipped; a blocked autoplay stops instead of racing through the queue.
+  audio.addEventListener('error', next, { once: true });
+  setRingPlayButton(player.button, 'playing', listAudioLabel('playing', player.label, listAudioDetail(player)));
+  audio.play().catch((error) => { if (!current()) return; if (error?.name === 'NotAllowedError' || !player.queue) stopListAudio(); else next(); });
+}
+async function playNextListTrack(player) {
+  if (!player.queue) { stopListAudio(); return; }
+  const audio = player.audio;
+  let tracks;
+  try { tracks = await player.queue; } catch (_error) { tracks = null; }
+  if (listAudioPlayer !== player || player.audio !== audio) return;
+  if (!tracks) { stopListAudio(); return; }
+  // The queue normally starts with the row's own preview; continue after the track that just played.
+  const index = player.tracks ? player.index + 1 : tracks.findIndex((track) => track.audio === player.firstUrl) + 1;
+  player.tracks = tracks;
+  if (index >= tracks.length) { stopListAudio(); return; }
+  player.index = index;
+  playListTrack(player, tracks[index].audio);
+}
+function toggleListAudio(button, url, label, { loadQueue = null } = {}) {
+  const player = listAudioPlayer;
+  if (player && player.button === button) {
+    if (player.audio.paused) {
+      const audio = player.audio;
+      setRingPlayButton(button, 'playing', listAudioLabel('playing', player.label, listAudioDetail(player)));
+      audio.play().catch(() => { if (listAudioPlayer === player && player.audio === audio) stopListAudio(); });
+    } else {
+      player.audio.pause();
+      setRingPlayButton(button, 'paused', listAudioLabel('paused', player.label, listAudioDetail(player)));
+    }
+    return;
+  }
+  stopListAudio();
+  stopSectionAudio();
+  stopDetailAudio();
+  stopPreviewAudio();
+  const next = { button, audio: null, label, firstUrl: url, tracks: null, index: 0, queue: null };
+  listAudioPlayer = next;
+  if (loadQueue) {
+    next.queue = Promise.resolve().then(loadQueue);
+    // Show "1 of n" as soon as the queue arrives, if the first track is still playing.
+    next.queue.then((tracks) => {
+      if (listAudioPlayer !== next || next.tracks || !Array.isArray(tracks)) return;
+      next.tracks = tracks;
+      next.index = tracks.findIndex((track) => track.audio === url); // -1: not in the queue, which then plays from its start
+      if (!next.audio.paused) setRingPlayButton(button, 'playing', listAudioLabel('playing', label, listAudioDetail(next)));
+    }, () => {});
+  }
+  playListTrack(next, url);
+}
+
 function resetPreviewAudioButton(button = previewAudioButton) {
   if (!button) {
     return;
@@ -332,6 +437,7 @@ function updateDetailAudioPlayer(player = detailAudioPlayer, audio = detailAudio
   const duration = player.querySelector('[data-detail-audio-duration]');
   const audioDuration = Number(audio?.duration);
   const currentTime = Number(audio?.currentTime) || 0;
+  if (audio && detailAudioPlayer === player) setRingPlayProgress(detailAudioButton, audio);
 
   if (range) {
     range.max = Number.isFinite(audioDuration) && audioDuration > 0 ? String(audioDuration) : '100';
@@ -357,13 +463,7 @@ function updateAudioRangeProgress(range) {
 }
 
 function resetDetailAudioButton(button = detailAudioButton) {
-  if (!button) {
-    return;
-  }
-  button.classList.remove('playing');
-  button.innerHTML = audioPlayIcon;
-  button.setAttribute('title', 'Play audio');
-  button.setAttribute('aria-label', 'Play audio');
+  setRingPlayButton(button, 'idle', 'Play audio');
 }
 
 function stopDetailAudio() {
@@ -390,14 +490,11 @@ function toggleDetailAudio(button) {
   if (detailAudio && detailAudioButton === button) {
     if (detailAudio.paused) {
       const audio = detailAudio;
+      setRingPlayButton(button, 'playing', 'Pause audio');
       audio.play().catch(() => { if (detailAudio === audio) stopDetailAudio(); });
-      button.classList.add('playing');
-      button.innerHTML = audioPauseIcon;
-      button.setAttribute('title', 'Pause audio');
-      button.setAttribute('aria-label', 'Pause audio');
     } else {
       detailAudio.pause();
-      resetDetailAudioButton(button);
+      setRingPlayButton(button, 'paused', 'Resume audio');
     }
     return;
   }
@@ -408,10 +505,7 @@ function toggleDetailAudio(button) {
   const stopIfCurrent = () => { if (detailAudio === audio) stopDetailAudio(); };
   detailAudioButton = button;
   detailAudioPlayer = player;
-  button.classList.add('playing');
-  button.innerHTML = audioPauseIcon;
-  button.setAttribute('title', 'Pause audio');
-  button.setAttribute('aria-label', 'Pause audio');
+  setRingPlayButton(button, 'playing', 'Pause audio');
   audio.addEventListener('loadedmetadata', () => { if (detailAudio === audio) updateDetailAudioPlayer(player, audio); });
   audio.addEventListener('timeupdate', () => { if (detailAudio === audio) updateDetailAudioPlayer(player, audio); });
   audio.addEventListener('ended', stopIfCurrent, { once: true });
@@ -432,9 +526,10 @@ function seekDetailAudio(range) {
   player?.querySelector('[data-detail-audio-current]')?.replaceChildren(document.createTextNode(formatAudioTime(nextTime)));
 }
 
-// Gallery section playback lives in gallery-ui.js, which is not loaded by every caller of app.js.
+// Gallery section playback (gallery-ui.js) is not loaded by every caller of app.js; list row previews are above.
 function stopSectionAudio() {
   if (typeof stopGalleryAudio === 'function') stopGalleryAudio();
+  stopListAudio();
 }
 
 function togglePreviewAudio(button) {
@@ -999,13 +1094,26 @@ function formatTableCellValue(column, value) {
   return String(value);
 }
 
+// Album, Artist and Song rows get a preview button before their ID (src/portal-api.js adds preview_audio).
+const tablePreviewKeys = ['album', 'artist', 'song'];
+// The button sits beside the row button, not in it (a button cannot hold a button), over the ID cell's left padding.
+function renderTablePreviewButton(row, pk) {
+  const audio = typeof row.preview_audio === 'string' ? row.preview_audio.trim() : '';
+  if (!audio) return '';
+  return renderRingPlayButton(listAudioLabel('idle', tablePreviewName(row, pk)), `data-table-play="${escapeHtml(row[pk] ?? '')}"`, 'table-play is-small');
+}
+function tablePreviewName(row, pk) {
+  return String(row.title || `${state.table.key} ${row[pk]}`);
+}
+
 function renderTableDataTable() {
   const gridTemplate = getTableGridTemplate();
   const pk = getTablePrimaryKey(state.table.key);
+  const preview = tablePreviewKeys.includes(state.table.key);
 
   return `
     <div class="changelog-table-wrap">
-      <div class="changelog-table" style="--changelog-columns: ${escapeHtml(gridTemplate)};">
+      <div class="changelog-table${preview ? ' has-preview' : ''}" style="--changelog-columns: ${escapeHtml(gridTemplate)};">
         <div class="changelog-header-row">
           ${state.table.columns.map((column, index) => `
             <div class="changelog-header-cell" data-column="${escapeHtml(column)}">
@@ -1015,6 +1123,7 @@ function renderTableDataTable() {
           `).join('')}
         </div>
         ${state.rows.map((row, index) => `
+          ${preview ? `<div class="table-line">${renderTablePreviewButton(row, pk)}` : ''}
           <button class="changelog-row" type="button" data-key="table-${index}" data-index="${index}" data-id="${escapeHtml(row[pk] ?? '')}">
             ${state.table.columns.map((column) => `
               <span class="changelog-cell${/_id$|_ids$/.test(column) ? ' monospace' : ''}" data-column="${escapeHtml(column)}">
@@ -1022,6 +1131,7 @@ function renderTableDataTable() {
               </span>
             `).join('')}
           </button>
+          ${preview ? '</div>' : ''}
         `).join('')}
       </div>
     </div>
@@ -2091,6 +2201,18 @@ function fitTableColumn(columnKey) {
 
 function bindTableDataTable() {
   const results = $('results');
+  const pk = getTablePrimaryKey(state.table.key);
+
+  results.querySelectorAll('[data-table-play]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const row = state.rows.find((item) => String(item[pk]) === button.dataset.tablePlay);
+      if (!row?.preview_audio) return;
+      // Album and Artist rows continue with the rest of their tracks after the first preview.
+      const resource = { album: 'albums', artist: 'artists' }[state.table.key];
+      const loadQueue = resource ? async () => (await fetchJson(`/api/v1/${resource}/${encodeURIComponent(row[pk])}/previews`)).tracks : null;
+      toggleListAudio(button, row.preview_audio.trim(), tablePreviewName(row, pk), { loadQueue });
+    });
+  });
 
   results.querySelectorAll('.changelog-row').forEach((rowElement) => {
     rowElement.addEventListener('click', async () => {
@@ -2389,9 +2511,7 @@ function renderDetailAudioPlayer(audioUrl) {
 
   return `
     <div class="detail-audio-player" data-detail-audio-player data-audio-url="${escapeHtml(cleanUrl)}">
-      <button class="detail-audio-button" type="button" data-detail-audio-toggle title="Play audio" aria-label="Play audio">
-        ${audioPlayIcon}
-      </button>
+      ${renderRingPlayButton('Play audio', 'data-detail-audio-toggle', 'detail-audio-button')}
       <div class="detail-audio-track">
         <input class="detail-audio-range" type="range" min="0" max="100" value="0" step="0.01" data-detail-audio-range aria-label="Audio progress">
         <div class="detail-audio-times">
@@ -2779,6 +2899,7 @@ function renderSongPreviewArtistDetail(artist, index = null, options = {}) {
       </section>
       ${renderPreviewDetailRow('Alias', renderAliasEditor(artist.aliases), { html: true })}
       ${renderPreviewDetailRow('Artwork', renderArtworkInput(artist.artwork, 'data-artist-artwork', 'Artist artwork'), { html: true })}
+      ${renderSongPreviewArtistLocation(artist)}
       <section class="preview-subsection">
         <h5>Authority</h5>
         ${renderSongPreviewAuthorities(artist.authorities)}
@@ -2786,6 +2907,18 @@ function renderSongPreviewArtistDetail(artist, index = null, options = {}) {
       `}
     </article>
   `;
+}
+
+// Location (Based in / From) for a new artist, or an existing one whose locations came with its metadata. An existing
+// artist without loaded locations shows no section and sends no countries, so saving never clears them by accident.
+function renderSongPreviewArtistLocation(artist) {
+  if (artist.artistId && !Array.isArray(artist.countries)) return '';
+  return `<section class="preview-subsection" data-artist-countries><h5>Location</h5>${renderArtistCountryRows(artist.countries)}</section>`;
+}
+function previewArtistAt(preview, artistCard) {
+  const albumCard = artistCard.closest('[data-album-card]');
+  const index = getPreviewCollectionIndex(artistCard, '[data-artist-card]');
+  return albumCard ? preview.song.albums[getPreviewCollectionIndex(albumCard, '[data-album-card]')]?.artists[index] : preview.song.artists[index];
 }
 
 function renderSongPreviewArtists(artists, options = {}) {
@@ -2898,7 +3031,11 @@ function getArtistValidationErrors(artist, label) {
   }
   const requiresTitle = !artist?.artistId && Boolean(artist?.createMissing);
   const titleLabel = artist?.artistId ? `Artist ${artist.artistId}` : label;
-  return getTitleValidationErrors(artist?.titles, titleLabel, { required: requiresTitle });
+  const errors = getTitleValidationErrors(artist?.titles, titleLabel, { required: requiresTitle });
+  if ((artist?.artistId || artist?.createMissing) && (artist?.countries || []).some((row) => ![0, 1].includes(row.relation) || !/^[A-Z]{2}$/.test(row.countryCode || ''))) {
+    errors.push(`${titleLabel}: choose a location type and country for every Location row.`);
+  }
+  return errors;
 }
 
 function getPreviewValidationErrors(preview) {
@@ -3160,7 +3297,9 @@ function collectArtistCard(card) {
     createMissing: Boolean(card.querySelector('[data-artist-create-missing]')?.checked),
     aliases: collectAliasList(card.querySelector('[data-alias-list]')),
     artwork: getElementValue(card, '[data-artist-artwork]', ''),
-    authorities: collectAuthorityList(card.querySelector(':scope > .preview-subsection [data-authority-list]'))
+    authorities: collectAuthorityList(card.querySelector(':scope > .preview-subsection [data-authority-list]')),
+    // Absent (undefined, dropped from JSON) when the card has no Location section: the server then keeps the locations.
+    countries: card.querySelector(':scope > [data-artist-countries]') ? collectCountryRows(card.querySelector(':scope > [data-artist-countries] [data-country-list]')) : undefined
   };
 }
 
@@ -3917,9 +4056,24 @@ function showSongCreationPreview(preview) {
         return;
       }
 
+      if (button.matches('[data-add-country]')) {
+        workingPreview = collectPreviewPlan(content, workingPreview);
+        const artist = previewArtistAt(workingPreview, button.closest('[data-artist-card]'));
+        if (artist) artist.countries = [...(artist.countries || []), { countryCode: '', relation: null }];
+        render();
+        return;
+      }
+
+      if (button.matches('[data-remove-country]')) {
+        button.closest('[data-country-row]')?.remove();
+        workingPreview = collectPreviewPlan(content, workingPreview);
+        render();
+        return;
+      }
+
       if (button.matches('[data-preview-add-artist]')) {
         const albumCard = button.closest('[data-album-card]');
-        const newArtist = { artistId: null, songArtistIndex: null, displayTitle: null, role: 0, artistTag: 0, title: '', titles: [{ locale: 1, localeValue: 1, localeLabel: 'und', title: '', fallback: true }], aliases: [], artwork: '', authorities: [] };
+        const newArtist = { artistId: null, songArtistIndex: null, displayTitle: null, role: 0, artistTag: 0, title: '', titles: [{ locale: 1, localeValue: 1, localeLabel: 'und', title: '', fallback: true }], aliases: [], artwork: '', authorities: [], countries: [] };
         if (albumCard) {
           workingPreview.song.albums[getPreviewCollectionIndex(albumCard, '[data-album-card]')]?.artists.push(newArtist);
         } else {
@@ -3976,7 +4130,8 @@ function showSongCreationPreview(preview) {
           rows: [],
           artistIndex: button.closest('[data-artist-card]') ? getPreviewCollectionIndex(button.closest('[data-artist-card]'), '[data-artist-card]') : -1,
           albumIndex: button.closest('[data-album-card]') ? getPreviewCollectionIndex(button.closest('[data-album-card]'), '[data-album-card]') : -1,
-          nestedInAlbum: Boolean(button.closest('[data-artist-card]')?.closest('[data-album-card]'))
+          nestedInAlbum: Boolean(button.closest('[data-artist-card]')?.closest('[data-album-card]')),
+          countryRow: button.closest('[data-country-row]')
         };
         lastSearch.rows = await searchPreviewSidePanel(type, q);
         return;
@@ -3984,6 +4139,14 @@ function showSongCreationPreview(preview) {
 
       if (button.matches('[data-preview-use-search]') && lastSearch) {
         const result = lastSearch.rows[Number(button.dataset.previewUseSearch)];
+        // Country results carry only a code and a name: fill the Location row that opened the search.
+        if (lastSearch.type === 'country') {
+          if (!result || !lastSearch.countryRow?.isConnected) return;
+          lastSearch.countryRow.querySelector('[data-country-code]').value = result.id;
+          workingPreview = collectPreviewPlan(content, workingPreview);
+          render();
+          return;
+        }
         if (!result?.detail) {
           return;
         }
@@ -4693,7 +4856,7 @@ async function openEntryGroupRow(groupId) {
 
 function renderLinkedSongAudio(audio) {
   if (!audio?.trim()) return '';
-  return `<span class="detail-song-audio" data-detail-audio-player data-audio-url="${escapeHtml(audio.trim())}"><button class="detail-audio-button" type="button" data-detail-audio-toggle title="Play audio" aria-label="Play audio">${audioPlayIcon}</button></span>`;
+  return `<span class="detail-song-audio" data-detail-audio-player data-audio-url="${escapeHtml(audio.trim())}">${renderRingPlayButton('Play audio', 'data-detail-audio-toggle', 'detail-audio-button is-medium')}</span>`;
 }
 
 function renderAlbumTrackSection(tracks) {

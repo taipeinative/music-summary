@@ -24,17 +24,18 @@
     issues: [F('id', 'ID', 'number'), F('issue_type', 'Issue Type', 'enum', 'issue')],
     history: [F('id', 'ID', 'number'), F('table_name', 'Table'), F('operation', 'Operation'), F('changed_at', 'Date', 'date')]
   };
-  const defaults = () => ({ version: '1.3', view: 'songs', mappingMode: 'entry-groups', theme: 'blue', language: 'original', pinned: false, autoEditMetadata: false, showResolvedIssueCount: false, views: {}, tableWidths: {}, historyWidths: {} });
+  const defaults = () => ({ version: '1.3', view: 'songs', mappingMode: 'entry-groups', theme: 'blue', highContrast: false, language: 'original', pinned: false, autoEditMetadata: false, showResolvedIssueCount: false, views: {}, tableWidths: {}, historyWidths: {} });
   function restore(raw) {
     const base = defaults();
     try {
       const saved = typeof raw === 'string' ? JSON.parse(raw) : raw;
       if (!saved || !/^1\.\d+$/.test(saved.version)) return base;
       const value = { ...base, ...saved, version: base.version };
-      if (!fields[value.view] && !['settings', 'gallery', 'stats'].includes(value.view)) value.view = 'songs';
+      if (!fields[value.view] && !['settings', 'gallery', 'stats', 'tools'].includes(value.view)) value.view = 'songs';
       if (!['entry-groups', 'mappings'].includes(value.mappingMode)) value.mappingMode = 'entry-groups';
       if (!['original', 'english', 'chinese'].includes(value.language)) value.language = 'original';
       if (!['blue', 'red', 'orange', 'green', 'purple'].includes(value.theme)) value.theme = 'blue';
+      value.highContrast = value.highContrast === true;
       value.autoEditMetadata = value.autoEditMetadata === true;
       value.showResolvedIssueCount = value.showResolvedIssueCount === true;
       for (const key of ['views', 'tableWidths', 'historyWidths']) if (!value[key] || typeof value[key] !== 'object' || Array.isArray(value[key])) value[key] = {};

@@ -163,7 +163,9 @@ function portalStatsYears(years, undated) {
     const tip = `${row.year}: ${portalStatsPlural(row.total, 'song')}`;
     const label = labelEvery && row.year % labelEvery === 0 ? row.year : '';
     const height = row.total ? `max(2px, ${((row.total / max) * 100).toFixed(2)}%)` : '0';
-    return `<div class="stats-column${row.year === peak.year ? ' is-peak' : ''}" tabindex="0" role="img" aria-label="${tip}" data-stats-tip="${tip}"><span class="stats-column-bar" style="height: ${height}"></span>${label ? `<span class="stats-column-label${row.year % (labelEvery * 2) ? ' is-minor' : ''}">${label}</span>` : ''}</div>`;
+    // Years with songs open their details; empty years only show the tip.
+    const open = row.total ? ` role="button" data-stats-open="year:${row.year}" aria-label="${tip}, open details"` : ` role="img" aria-label="${tip}"`;
+    return `<div class="stats-column${row.year === peak.year ? ' is-peak' : ''}" tabindex="0"${open} data-stats-tip="${tip}"><span class="stats-column-bar" style="height: ${height}"></span>${label ? `<span class="stats-column-label${row.year % (labelEvery * 2) ? ' is-minor' : ''}">${label}</span>` : ''}</div>`;
   };
   const body = segments.map((segment) => {
     const n = segment.columns.length;
@@ -183,6 +185,115 @@ function portalStatsYearsNote(years, undated) {
   if (segments.length > 1) parts.push(`Gaps longer than ${PORTAL_STATS_GAP} years are cut from the axis${segments.some((s) => s.sparse) ? '; small clusters show only years with songs' : ''}.`);
   if (undated) parts.push(`${portalStatsPlural(undated, 'song')} without a release date.`);
   return parts.join(' ');
+}
+
+// Release year details: summary tiles, the year's top artists, its albums and a paged song list.
+const PORTAL_YEAR_ALBUMS = 8;
+function portalYearSummary(detail) {
+  const tiles = [
+    ['Songs', portalStatsNumber(detail.songs), detail.dated ? `${portalStatsShare(detail.songs, detail.dated)} of dated songs` : ''],
+    ['Albums', portalStatsNumber(detail.albums), 'released this year'],
+    ['Length', portalStatsDuration(detail.length_ms), ''],
+    ['Plays', portalStatsNumber(detail.plays), 'latest snapshot']
+  ];
+  return `<dl class="year-tiles">${tiles.map(([label, value, sub]) => `<div class="year-tile"><dt>${label}</dt><dd>${escapeHtml(value)}</dd>${sub ? `<dd class="year-tile-sub">${escapeHtml(sub)}</dd>` : ''}</div>`).join('')}</dl>`;
+}
+function portalYearArtists(artists) {
+  if (!artists?.length) return '<p class="detail-empty-text">No credited artists</p>';
+  return `<ol class="year-artists">${artists.map((row) => {
+    const name = row.title || `Artist ${row.artist_id}`;
+    const artwork = row.artwork ? getArtworkUrl(row.artwork) : '';
+    return `<li><button type="button" class="year-artist" data-year-artist="${escapeHtml(row.artist_id)}" data-artist-title="${escapeHtml(name)}"${artwork ? ` data-artist-artwork="${escapeHtml(artwork)}"` : ''} aria-label="${escapeHtml(`${name}, ${portalStatsPlural(row.songs, 'song')}`)}"><span class="year-artist-name">${escapeHtml(name)}</span><span class="year-artist-count">${escapeHtml(portalStatsPlural(row.songs, 'song'))}</span></button></li>`;
+  }).join('')}</ol>`;
+}
+function portalYearAlbumCard(album) {
+  const type = enumLabels.album_type?.[album.album_type] || '';
+  const meta = [type, album.release_date, album.tracks ? portalStatsPlural(album.tracks, 'track') : ''].filter(Boolean).join(' · ');
+  return `<div class="detail-mini-card"><button class="album-link" type="button" data-year-album="${escapeHtml(album.album_id)}">${escapeHtml(album.title || `Album ${album.album_id}`)}</button>${album.artists ? `<div class="detail-mini-meta">${escapeHtml(album.artists)}</div>` : ''}<div class="detail-mini-meta">${escapeHtml(meta || '-')}</div></div>`;
+}
+function portalYearAlbums(albums, all = false) {
+  if (!albums?.length) return '<p class="detail-empty-text">No albums released this year</p>';
+  const shown = all ? albums : albums.slice(0, PORTAL_YEAR_ALBUMS);
+  const more = albums.length > shown.length ? `<button type="button" class="secondary-btn year-more" data-year-all-albums>Show all ${portalStatsNumber(albums.length)} albums</button>` : '';
+  return `${shown.map(portalYearAlbumCard).join('')}${more}`;
+}
+function portalYearSongCard(song) {
+  const plays = song.plays === null || song.plays === undefined ? 'no play data' : portalStatsPlural(Number(song.plays), 'play');
+  const meta = [song.release_date, song.duration ? formatDuration(Number(song.duration)) : '', plays].filter(Boolean).join(' · ');
+  return `<div class="detail-mini-card detail-song-card"><div class="detail-song-info"><button class="song-link" type="button" data-year-song="${escapeHtml(song.song_id)}">${escapeHtml(song.title || `Song ${song.song_id}`)}</button>${song.artists ? `<div class="detail-mini-meta">${escapeHtml(song.artists)}</div>` : ''}<div class="detail-mini-meta">${escapeHtml(meta)}</div></div>${renderLinkedSongAudio(song.audio)}</div>`;
+}
+function portalYearStep(year, label, direction) {
+  if (year === null || year === undefined) return `<button type="button" class="year-step" disabled aria-label="No ${direction} year">${direction === 'previous' ? '‹' : '›'}</button>`;
+  return `<button type="button" class="year-step" data-year-step="${year}" aria-label="${label} ${year}" title="${year}">${direction === 'previous' ? `‹ ${year}` : `${year} ›`}</button>`;
+}
+// Year links open records; bars on the Stats chart follow the shown year.
+function portalYearSelect(year) {
+  $('results').querySelectorAll('[data-stats-open]').forEach((item) => item.classList.toggle('is-selected', item.dataset.statsOpen === `year:${year}`));
+}
+async function portalYearDetail(year, request) {
+  const detail = await fetchJson(`/api/v1/stats/years/${encodeURIComponent(year)}`);
+  if (request !== portalDetailRequest) return;
+  const content = $('detail-content');
+  content.innerHTML = `<div class="detail-panel-header"><span>Release year ${escapeHtml(detail.year)}</span><div class="detail-panel-actions year-steps">${portalYearStep(detail.previous, 'Previous year,', 'previous')}${portalYearStep(detail.next, 'Next year,', 'next')}</div></div>
+    ${portalYearSummary(detail)}
+    ${renderDetailSection('Top artists')}${portalYearArtists(detail.artists)}
+    ${renderDetailSection(`Albums (${portalStatsNumber(detail.albums)})`)}<div data-year-albums>${portalYearAlbums(detail.albums_list ?? [])}</div>
+    ${renderDetailSection(`Songs (${portalStatsNumber(detail.songs)})`)}<div class="year-songs" data-year-songs></div><p class="meta" data-year-status role="status">Loading…</p><button type="button" class="secondary-btn year-more" data-year-more hidden>Load more</button>`;
+  content.querySelectorAll('[data-year-step]').forEach((button) => button.onclick = () => {
+    const next = Number(button.dataset.yearStep);
+    portalYearSelect(next);
+    showTableDetail('year', next).catch(portalError);
+  });
+  const bindAlbums = () => content.querySelectorAll('[data-year-album]').forEach((button) => button.onclick = () => portalOpenRecord('albums', Number(button.dataset.yearAlbum)).catch(portalError));
+  const albums = content.querySelector('[data-year-albums]');
+  const showAll = () => {
+    albums.innerHTML = portalYearAlbums(detail.albums_list, true);
+    bindAlbums();
+  };
+  albums.querySelector('[data-year-all-albums]')?.addEventListener('click', showAll);
+  bindAlbums();
+  content.querySelectorAll('[data-year-artist]').forEach((button) => {
+    button.onclick = () => { hideArtistArtworkPreview(); portalOpenRecord('artists', Number(button.dataset.yearArtist)).catch(portalError); };
+    bindArtistArtworkPreview(button);
+  });
+  await portalYearSongs(year, request, content);
+}
+async function portalYearSongs(year, request, content) {
+  const list = content.querySelector('[data-year-songs]');
+  const status = content.querySelector('[data-year-status]');
+  const more = content.querySelector('[data-year-more]');
+  let cursor = 0, count = 0, loading = false;
+  const current = () => list.isConnected && request === portalDetailRequest;
+  const load = async () => {
+    if (loading || !current()) return;
+    loading = true; more.disabled = true; status.hidden = false; status.textContent = 'Loading…';
+    try {
+      const data = await fetchJson(`/api/v1/stats/years/${encodeURIComponent(year)}/songs?after=${cursor}`);
+      if (!current()) return;
+      list.insertAdjacentHTML('beforeend', data.rows.map(portalYearSongCard).join(''));
+      count += data.rows.length;
+      // Bind only the cards added by this page, so earlier cards keep a single handler.
+      list.querySelectorAll('[data-year-song]:not([data-bound])').forEach((button) => {
+        button.dataset.bound = '';
+        button.onclick = () => portalOpenRecord('songs', Number(button.dataset.yearSong)).catch(portalError);
+      });
+      list.querySelectorAll('[data-detail-audio-toggle]:not([data-bound])').forEach((button) => {
+        button.dataset.bound = '';
+        button.onclick = () => toggleDetailAudio(button);
+      });
+      if (!count) list.innerHTML = '<p class="detail-empty-text">No songs released this year</p>';
+      cursor = data.nextCursor;
+      status.textContent = ''; status.hidden = true;
+      more.textContent = `Load more (${portalStatsNumber(count)} of ${portalStatsNumber(data.total)})`;
+      more.hidden = cursor === null;
+    } catch (error) {
+      if (!current()) return;
+      status.textContent = error.message;
+      more.textContent = 'Retry'; more.hidden = false;
+    } finally { loading = false; more.disabled = false; }
+  };
+  more.onclick = load;
+  await load();
 }
 
 // Artist locations: a world map (default) or a meter chart. Map shapes are a static asset built by

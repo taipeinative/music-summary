@@ -5,12 +5,20 @@ function renderArtistLocations(countries) {
 function bindCountryLinks() {
   $('detail-content').querySelectorAll('[data-country-code]').forEach((button) => button.onclick = () => portalOpenRecord('countries', button.dataset.countryCode).catch(portalError));
 }
+// Location rows (Based in / From + country code), shared by the artist editor and the song creation panel's artist cards.
+// Rows are sorted by code with empty rows last; collectCountryRows reads them back from one [data-country-list].
+function renderArtistCountryRows(rows) {
+  const countries = [...(rows || [])].sort((a, b) => Number(!a.countryCode) - Number(!b.countryCode) || (a.countryCode || '').localeCompare(b.countryCode || '') || (a.relation ?? 2) - (b.relation ?? 2));
+  return `<div data-country-list>${countries.map((row) => `<div class="country-edit-row" data-country-row>${renderIconButton('search', 'Search country').replace('data-preview-search', 'data-preview-search="country"')}<select data-country-relation aria-label="Location type">${renderEnumOptions({ 0: 'Based in', 1: 'From' }, row.relation ?? '')}<option value="" ${![0, 1].includes(row.relation) ? 'selected' : ''}>Choose type</option></select><input type="text" data-country-code aria-label="Country code" maxlength="2" placeholder="Country code" value="${escapeHtml(row.countryCode || '')}"><button type="button" class="preview-icon-btn danger" data-remove-country aria-label="Remove location">×</button></div>`).join('')}</div><button type="button" class="preview-add-btn" data-add-country>Add Location</button>`;
+}
 function renderArtistCountryEditor(detail) {
-  const countries = [...(detail.countries || [])].sort((a, b) => Number(!a.countryCode) - Number(!b.countryCode) || (a.countryCode || '').localeCompare(b.countryCode || '') || (a.relation ?? 2) - (b.relation ?? 2));
-  return `<section class="preview-section"><h3>Location</h3><div data-country-list>${countries.map((row) => `<div class="country-edit-row" data-country-row>${renderIconButton('search', 'Search country').replace('data-preview-search', 'data-preview-search="country"')}<select data-country-relation aria-label="Location type">${renderEnumOptions({ 0: 'Based in', 1: 'From' }, row.relation ?? '')}<option value="" ${![0, 1].includes(row.relation) ? 'selected' : ''}>Choose type</option></select><input type="text" data-country-code aria-label="Country code" maxlength="2" placeholder="Country code" value="${escapeHtml(row.countryCode || '')}"><button type="button" class="preview-icon-btn danger" data-remove-country aria-label="Remove location">×</button></div>`).join('')}</div><button type="button" class="preview-add-btn" data-add-country>Add Location</button></section>`;
+  return `<section class="preview-section"><h3>Location</h3>${renderArtistCountryRows(detail.countries)}</section>`;
+}
+function collectCountryRows(list) {
+  return [...(list?.querySelectorAll(':scope > [data-country-row]') || [])].map((row) => ({ countryCode: row.querySelector('[data-country-code]').value.trim().toUpperCase(), relation: row.querySelector('[data-country-relation]').value === '' ? null : Number(row.querySelector('[data-country-relation]').value) }));
 }
 function collectArtistCountries(content) {
-  return [...content.querySelectorAll('[data-country-row]')].map((row) => ({ countryCode: row.querySelector('[data-country-code]').value.trim().toUpperCase(), relation: row.querySelector('[data-country-relation]').value === '' ? null : Number(row.querySelector('[data-country-relation]').value) }));
+  return collectCountryRows(content.querySelector('[data-country-list]'));
 }
 async function portalCountryDetail(code, request) {
   const detail = await fetchJson(`/api/v1/countries/${encodeURIComponent(code)}`);

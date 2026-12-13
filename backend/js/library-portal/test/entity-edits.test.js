@@ -6,7 +6,7 @@ const { auditContext } = require('../src/audit');
 // Python the Portal finds itself (the Documents folder's Python/music venv), so no machine path is needed.
 const pythonTests = Boolean(process.env.LIBRARY_PORTAL_PYTHON || process.env.PORTAL_TEST_AUTO_PYTHON);
 
-test('Indirect artist and album edits keep timestamps and audit atomic', { skip: !process.env.PORTAL_TEST_DB }, async (t) => {
+test('Indirect artist, album and song edits keep timestamps and audit atomic', { skip: !process.env.PORTAL_TEST_DB }, async (t) => {
   const fixture = await createFixture();
   const { app, database } = require('../server');
   database.configStore.readDatabaseConfig = async () => fixture.config;
@@ -24,8 +24,9 @@ test('Indirect artist and album edits keep timestamps and audit atomic', { skip:
   };
   const stamps = async () => (await fixture.pool.query(`
     SELECT 'artists' AS entity, artist_id AS id, updated_at::text AS stamp FROM artists
-    UNION ALL SELECT 'albums', album_id, updated_at::text FROM albums ORDER BY entity, id`)).rows;
-  const resetStamps = () => fixture.pool.query("UPDATE artists SET updated_at = '2000-01-01'; UPDATE albums SET updated_at = '2000-01-01'");
+    UNION ALL SELECT 'albums', album_id, updated_at::text FROM albums
+    UNION ALL SELECT 'songs', song_id, updated_at::text FROM songs ORDER BY entity, id`)).rows;
+  const resetStamps = () => fixture.pool.query("UPDATE artists SET updated_at = '2000-01-01'; UPDATE albums SET updated_at = '2000-01-01'; UPDATE songs SET updated_at = '2000-01-01'");
   const createSong = async (albums, artists = [{ artistId: 1 }], extra = {}) => {
     const groupId = (await fixture.pool.query("INSERT INTO entry_group(status, details) VALUES(0, '{}') RETURNING group_id")).rows[0].group_id;
     return request(`/entry-groups/${groupId}/status`, {
@@ -43,9 +44,15 @@ test('Indirect artist and album edits keep timestamps and audit atomic', { skip:
         ["UPDATE album_titles SET title = title || ' edited' WHERE album_id = 1", ['albums:1']],
         ["INSERT INTO album_authorities VALUES(1, 1, 'test-album-authority')", ['albums:1']],
         ['UPDATE album_track_counts SET track_count = track_count + 1 WHERE album_id = 1 AND disc_number = 1', ['albums:1']],
-        ['UPDATE album_tracks SET song_id = 2 WHERE album_id = 1', ['albums:1']],
+        ['UPDATE album_tracks SET song_id = 2 WHERE album_id = 1', ['albums:1', 'songs:1', 'songs:2']],
         ['DELETE FROM album_artists WHERE album_id = 1 AND artist_id = 3', ['albums:1', 'artists:3']],
-        ['UPDATE song_artists SET artist_id = 3 WHERE song_id = 2 AND artist_id = 2', ['artists:2', 'artists:3']]
+        ['UPDATE song_artists SET artist_id = 2 WHERE song_id = 3 AND artist_id = 3', ['artists:2', 'artists:3', 'songs:3']],
+        ["UPDATE song_titles SET title = title || ' edited' WHERE song_id = 4", ['songs:4']],
+        ["INSERT INTO song_titles(song_id, locale, title, normalized_title, fallback) VALUES(5, 2, 'Added locale', 'added locale', false)", ['songs:5']],
+        ['DELETE FROM song_locales WHERE song_id = 1 AND locale = 64', ['songs:1']],
+        ["INSERT INTO song_authorities(song_id, authority, authority_code) VALUES(6, 1, 'test-song-authority')", ['songs:6']],
+        ['UPDATE songs SET vocal = 1 WHERE song_id = 7', ['songs:7']],
+        ["INSERT INTO song_play_counts(song_id, source_id, play_count, snapshot_date) VALUES(9, 1, 5, '2026-01-01')", []]
       ];
       for (const [sql, expected] of cases) {
         await resetStamps();
@@ -65,6 +72,22 @@ test('Indirect artist and album edits keep timestamps and audit atomic', { skip:
       }));
       assert.deepEqual(await stamps(), before);
       assert.equal((await fixture.pool.query('SELECT count(*) FROM change_log')).rows[0].count, count);
+    });
+    await t.test('Editing a song title through the API updates its time and logs the song row', async () => {
+      await resetStamps();
+      const port = server.address().port;
+      const detail = await fetch(`http://127.0.0.1:${port}/api/v1/songs/2`).then((response) => response.json());
+      const before = (await fixture.pool.query('SELECT max(change_id)::int AS n FROM change_log')).rows[0].n || 0;
+      const result = await request('/songs/2', { detail: { ...detail, titles: [...detail.titles, { locale: 8, title: 'Song 2', fallback: false }] } });
+      assert.equal(result.status, 200, JSON.stringify(result.data));
+      assert.ok(!String(result.data.detail.updatedAt ?? result.data.detail.updated_at).startsWith('2000-01-01'), 'Details show the new time');
+      const logs = (await fixture.pool.query(`SELECT table_name, old_data, new_data FROM change_log
+        WHERE change_id > $1 AND row_pk->>'song_id' = '2' ORDER BY change_id`, [before])).rows;
+      for (const table of ['song_titles', 'songs']) assert.ok(logs.some((row) => row.table_name === table), table);
+      const songLog = logs.find((row) => row.table_name === 'songs');
+      assert.notEqual(songLog.old_data.updated_at, songLog.new_data.updated_at);
+      const changed = (await stamps()).filter((row) => row.entity === 'songs' && !row.stamp.startsWith('2000-01-01')).map((row) => `${row.entity}:${row.id}`);
+      assert.deepEqual(changed, ['songs:2']);
     });
     await t.test('Creating a song updates existing artist metadata and album track timestamps', async () => {
       await resetStamps();

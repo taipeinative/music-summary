@@ -16,7 +16,7 @@ npm start
 
 連線資料保存在忽略追蹤的 `.env.local`，可用 `LIBRARY_PORTAL_ENV` 指定其他位置。欄寬、頁碼、篩選及外觀保存在瀏覽器 `library-portal:preferences`，版本為 `1.1`；登出只清除連線，不清除偏好。這是沿用單人、單一活動資料庫連線的應用程式，並非多人 session 服務。
 
-Settings 的 Auto complete edit metadata 預設關閉；啟用後使用目前連線帳號及沿用 Manager 格式的操作 reason，自動附入編輯請求，省略 metadata 確認視窗。資料與 changelog 仍由後端在同一交易提交。原有 1.x 偏好會保留並補上新設定預設值。
+Settings 的 High contrast 開關會加深主色、改用黑色文字與較深的邊框和焦點外框，灰色文字經由 `--text-soft` 變數、紅／綠／黃狀態提示經由 `--danger`／`--success`／`--warning` 系列變數一併加深（見 portal.md 3.5）。Auto complete edit metadata 預設關閉；啟用後使用目前連線帳號及沿用 Manager 格式的操作 reason，自動附入編輯請求，省略 metadata 確認視窗。資料與 changelog 仍由後端在同一交易提交。原有 1.x 偏好會保留並補上新設定預設值。
 
 ## 結構
 
@@ -70,7 +70,7 @@ Settings 的 Auto complete edit metadata 預設關閉；啟用後使用目前連
 
 上例為 JSON 值示意，實際透過 URLSearchParams 編碼為 query。欄位白名單見 `portal-model.js`。文字運算子為 `is/isNot/contains/notContains/matches`；數字、日期及 Duration 為 `gt/gte/eq/ne/lte/lt`；enum／flag／relation／missing 使用 `eq`；missing（Album／Artist／Song／Country／Entry／Group）的值為 Library care 的檢查鍵，只能篩選、不能排序。Flag value 使用十進位字串，避免高位元被 JavaScript 數字截斷。多條 filter 使用 AND，多值文字正向條件以任一成員符合為準，負向條件以所有成員不符合為準。
 
-清單回應：`{page, pageSize, pageCount, total, resourceTotal, columns, rows}`。`total` 是篩選後筆數，`resourceTotal` 是導航使用的全表筆數；空結果 `page=1, pageCount=0`，UI 顯示 `Page 0 of 0 (0-0 of 0)`。單筆 detail／mutation 保留領域物件回應；錯誤至少包含 `{message}`。Settings 僅使用 localStorage，沒有寫入資料庫的設定 API。
+清單回應：`{page, pageSize, pageCount, total, resourceTotal, columns, rows}`。Albums／Artists／Songs 的每列另含 `preview_audio`（表格 ID 前播放鍵使用的試聽網址，沒有時為 null；規則見 [portal.md](../../../doc/dev/portal.md#1029-清單試聽按鈕與統一的圓環播放鍵2026-12-13)）。Album／Artist 列的播放鍵播完第一首後，以唯讀 `GET /albums/:id/previews`、`GET /artists/:id/previews` 取得的 `{ id, total, tracks: [{ songId, title, audio }] }` 依序續播（見 10.30）。`total` 是篩選後筆數，`resourceTotal` 是導航使用的全表筆數；空結果 `page=1, pageCount=0`，UI 顯示 `Page 0 of 0 (0-0 of 0)`。單筆 detail／mutation 保留領域物件回應；錯誤至少包含 `{message}`。Settings 僅使用 localStorage，沒有寫入資料庫的設定 API。
 
 ## 交易及第一版限制
 
@@ -91,6 +91,8 @@ Gallery 提供唯讀 `GET /api/v1/gallery?mode=albums&groupBy=locale`。mode 為
 分組連續播放使用唯讀 `GET /api/v1/gallery/queue`，參數同上並必須提供 `group`；回傳該組全部可播放預覽 `{ mode, group, total, tracks: [{ songId, title, audio }] }`，順序與卡片相同，Album／Artist 依曲目或發行日期展開並去除重複歌曲。規則見 [portal.md](../../../doc/dev/portal.md#1026-gallery-分組連續播放2026-12-07)。
 
 Stats 使用唯讀 `GET /api/v1/stats`，回傳 `{ totals, played, counts, years, undated, countries, care }`；播放次數取每首歌最新快照，`played.plays`／`played.time` 依 songs／artists／albums／genres／languages／vocals／media／countries，`counts.songs`／`counts.time` 依 artists／albums／genres／languages／vocals／media／countries，各取前 10 名；time 為依歌曲長度加權的毫秒數。分組數字與 Gallery 一致；countries 為全部國家的藝人數；care 依實體（songs／albums／artists／countries／entries／entry_groups／entry_mappings／issues）回傳 total 與各檢查的通過筆數（有範圍的檢查另含 `<key>_of` 分母），檢查 SQL 定義於 `src/care.js` 並與 Missing 篩選共用；前端依實體分組，只列待處理項目，點擊開啟套用對應條件的清單。頁面下拉選單、By length 開關與 Artist locations 的 Map／Chart 選擇保存在偏好的 `views.stats`。地圖使用靜態 `public/data/world-map.json`，由 `node scripts/build-world-map.js <countries.geojson>` 從 QGIS 附帶的 world_map.gpkg 經 GDAL coverage 簡化後產生，步驟見腳本開頭。規則見 [portal.md](../../../doc/dev/portal.md#1027-stats-統計頁2026-12-07)。
+
+Tools 頁的 Entries by artist 使用唯讀 `GET /api/v1/tools/entry-artists?match=authority,name`：已映射條目取映射歌曲的藝人，未映射條目依 Apple Music 藝人 ID 或唯一的藝人名稱／alias 比對，結果依藝人條目數排序；已映射條目顯示歌曲的藝人與專輯，並附 Apple Music、Spotify、SoundCloud、YouTube Music、Rate Your Music 連結按鈕；已映射歌曲或未映射 Apple Music 條目（raw_json 的 `songs[0].audio`）有試聽音訊時，條目列最左側有播放／暫停按鈕。比對規則在 `src/tools.js`，前端在 `public/js/tools-ui.js`，規則見 [portal.md](../../../doc/dev/portal.md#1028-tools-工具頁2026-12-08)。
 
 ```powershell
 npm run check

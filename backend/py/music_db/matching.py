@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from difflib import SequenceMatcher
 import json
@@ -12,6 +12,7 @@ from music_db.query import (
     get_artist_ids_by_normalized_names,
     get_canonical_song_data,
     get_confirmed_entry_mapping,
+    get_entry_group_members,
     get_entry_mapping,
     get_pending_entry_group_by_entry_ids,
     get_song_ids_by_authority,
@@ -37,17 +38,18 @@ from psycopg.types.json import Jsonb
 DURATION_TOLERANCE_MS = 2_000
 DEFAULT_FUZZY_LIMIT = 5
 DEFAULT_MIN_FUZZY_CONFIDENCE = 0.82
+EXISTING_GROUP_SONG_CONFIDENCE = 0.85
 MATCHER_NAME = 'music_db.matching'
 
 @dataclass(frozen = True)
 class ArtistCompatibility:
-    level: Literal['exact', 'subset_credit', 'subset', 'partial', 'name_match', 'none']
+    level: Literal['exact', 'subset_credit', 'name_exact', 'subset', 'partial', 'name_match', 'none']
     missing_artist_ids: tuple[int, ...] = ()
     extra_artist_ids: tuple[int, ...] = ()
 
     @property
     def auto_confirmable(self) -> bool:
-        return self.level in {'exact', 'subset_credit'}
+        return self.level in {'exact', 'subset_credit', 'name_exact'}
 
     @property
     def compatible(self) -> bool:
@@ -61,7 +63,7 @@ class ArtistCompatibility:
     def confidence_factor(self) -> float:
         if self.level == 'exact':
             return 1.0
-        if self.level == 'subset_credit':
+        if self.level in {'subset_credit', 'name_exact'}:
             return 0.95
         if self.level == 'subset':
             return 0.82
@@ -147,6 +149,8 @@ class MatchSummary:
     multiple_candidates: int = 0
     no_candidates: int = 0
     unreviewed_entry_matches: int = 0
+    existing_group_entries: int = 0
+    existing_song_candidates: int = 0
     new_song_groups: list[NewSongGroup] = field(default_factory = list)
     mappings: list[MappingPlan] = field(default_factory = list)
     issues: list[Issue] = field(default_factory = list)
@@ -173,7 +177,10 @@ class MatchSummary:
             'multiple_candidates': self.multiple_candidates,
             'no_candidates': self.no_candidates,
             'unreviewed_entry_matches': self.unreviewed_entry_matches,
-            'new_song_groups': len(self.new_song_groups),
+            'existing_group_entries': self.existing_group_entries,
+            'existing_song_candidates': self.existing_song_candidates,
+            'new_song_groups': sum(1 for group in self.new_song_groups if group.existing_group_id is None),
+            'joined_entry_groups': len({group.existing_group_id for group in self.new_song_groups if group.existing_group_id is not None}),
             'planned_issues': len(self.issues),
         }
         if include_details:
@@ -191,6 +198,8 @@ class MatchSummary:
             result['groups'] = [
                 {
                     'group_id': group.group_id,
+                    'existing_group_id': group.existing_group_id,
+                    'existing_group_ids': list(group.existing_group_ids),
                     'entry_ids': list(group.entry_ids),
                     'unreviewed_entry_ids': list(group.unreviewed_entry_ids),
                     'issue_ids': list(group.issue_ids),
@@ -213,6 +222,24 @@ class NewSongGroup:
     normalized_core_titles: tuple[str, ...] = ()
     min_duration_ms: int | None = None
     max_duration_ms: int | None = None
+    # Set when the group should join a pending entry_group instead of creating one.
+    existing_group_id: int | None = None
+    existing_group_ids: tuple[int, ...] = ()
+
+@dataclass(frozen = True)
+class ExistingGroupMember:
+    group_id: int
+    status: int
+    canonical_song_id: int | None
+    entry_id: int
+    normalized_core_title: str
+    normalized_artist_parts: frozenset[str]
+    raw_duration: int
+
+@dataclass(frozen = True)
+class ExistingGroupIndex:
+    by_core_title: dict[str, tuple[ExistingGroupMember, ...]]
+    group_ids_by_entry_id: dict[int, frozenset[int]]
 
 @dataclass(frozen = True)
 class SourceEntry:
@@ -483,6 +510,20 @@ def _check_artist_compatibility(
         )
 
     name_matches = set(resolution.name_matched_artist_ids).intersection(candidate_ids)
+    # Library XML entries carry no artist IDs; artist names (plus "feat." credits in
+    # the title) that cover every artist of the candidate are the best evidence they have.
+    if (
+        not resolution.authority_ids
+        and entry.source_type == DBAuthority.ITUNES.value
+        and candidate_ids
+        and name_matches
+        and (
+            name_matches == candidate_ids
+            or _check_missing_artists_are_credited(candidate, candidate_ids - name_matches, entry.title_credit_names)
+        )
+    ):
+        return ArtistCompatibility(level = 'name_exact')
+
     if name_matches:
         return ArtistCompatibility(
             level = 'name_match',
@@ -1911,10 +1952,17 @@ def group_unmatched_entries(
         for entry in same_isrc_entries[1:]:
             union(first.entry_id, entry.entry_id)
 
-    for index, entry in enumerate(entries):
-        for candidate in entries[index + 1:]:
-            if _check_entries_same_recording(entry, candidate):
-                union(entry.entry_id, candidate.entry_id)
+    # Same-recording pairs always share a core title, so compare within buckets.
+    by_core_title: dict[str, list[SourceEntry]] = {}
+    for entry in entries:
+        if entry.normalized_core_title:
+            by_core_title.setdefault(entry.normalized_core_title, []).append(entry)
+
+    for bucket in by_core_title.values():
+        for index, entry in enumerate(bucket):
+            for candidate in bucket[index + 1:]:
+                if _check_entries_same_recording(entry, candidate):
+                    union(entry.entry_id, candidate.entry_id)
 
     grouped_ids: dict[int, list[int]] = {}
     for entry in entries:
@@ -1990,22 +2038,145 @@ def match_entry(
     result.unreviewed_entry_ids = unreviewed_entry_ids
     return result
 
-def match_source(
+def find_existing_entry_groups(
+    index: ExistingGroupIndex,
+    entries: Iterable[SourceEntry],
+) -> list[ExistingGroupMember]:
+    '''
+    Return one member per existing entry group that holds the same recording as any of the entries.
+
+    "Same recording" uses the rule that groups unmatched entries: equal core title,
+    durations within DURATION_TOLERANCE_MS, and at least one shared artist name.
+    '''
+    found: dict[int, ExistingGroupMember] = {}
+    for entry in entries:
+        core_title = entry.normalized_core_title
+        if not core_title:
+            continue
+        artist_parts = entry.normalized_artist_parts
+        for member in index.by_core_title.get(core_title, ()):
+            if member.entry_id == entry.entry_id or member.group_id in found:
+                continue
+            if abs(member.raw_duration - entry.raw_duration) > DURATION_TOLERANCE_MS:
+                continue
+            if artist_parts.intersection(member.normalized_artist_parts):
+                found[member.group_id] = member
+    return [found[group_id] for group_id in sorted(found)]
+
+def load_existing_group_index(connection: psycopg.Connection) -> ExistingGroupIndex:
+    by_core_title: dict[str, list[ExistingGroupMember]] = {}
+    group_ids_by_entry_id: dict[int, set[int]] = {}
+    for row in get_entry_group_members(connection):
+        group_ids_by_entry_id.setdefault(row['entry_id'], set()).add(row['group_id'])
+        core_title = normalize_core_title(row['raw_title'])
+        if not core_title:
+            continue
+        by_core_title.setdefault(core_title, []).append(
+            ExistingGroupMember(
+                group_id = row['group_id'],
+                status = row['status'],
+                canonical_song_id = row['canonical_song_id'],
+                entry_id = row['entry_id'],
+                normalized_core_title = core_title,
+                normalized_artist_parts = frozenset(name for name in parse_artists(row['raw_artist'], normalize = True) if name),
+                raw_duration = row['raw_duration'],
+            )
+        )
+    return ExistingGroupIndex(
+        by_core_title = {key: tuple(members) for key, members in by_core_title.items()},
+        group_ids_by_entry_id = {key: frozenset(ids) for key, ids in group_ids_by_entry_id.items()},
+    )
+
+def _categorize_with_existing_groups(
     connection: psycopg.Connection,
-    source_id: int,
+    summary: MatchSummary,
+    groups: list[NewSongGroup],
+    entry_results: list[EntryMatchResult],
+) -> list[NewSongGroup]:
+    '''
+    Route new-song groups to existing entry groups.
+
+    A confirmed group with a canonical song turns into PENDING song candidates for
+    every entry of the new group. Otherwise the new group joins the oldest matching
+    pending group. Groups with no match stay new.
+    '''
+    index = load_existing_group_index(connection)
+    result_by_entry_id = {result.entry.entry_id: result for result in entry_results}
+    categorized: list[NewSongGroup] = []
+
+    for group in groups:
+        group_entries = [result_by_entry_id[entry_id].entry for entry_id in group.entry_ids]
+        matches = find_existing_entry_groups(index, group_entries)
+        song_ids = sorted({
+            member.canonical_song_id
+            for member in matches
+            if member.status == DBGroupStatus.CONFIRMED.value and member.canonical_song_id is not None
+        })
+
+        if song_ids:
+            source_group_ids = sorted(member.group_id for member in matches if member.canonical_song_id in song_ids)
+            for entry in group_entries:
+                extra = EntryMatchResult(entry = entry)
+                extra.mappings = [
+                    MappingPlan(
+                        entry_id = entry.entry_id,
+                        song_id = song_id,
+                        confidence = EXISTING_GROUP_SONG_CONFIDENCE,
+                        match_method = DBMethod.EXACT,
+                        status = DBStatus.PENDING,
+                    )
+                    for song_id in song_ids
+                ]
+                if len(song_ids) > 1:
+                    issue = Issue.create_multiple_candidates(
+                        entry_id = entry.entry_id,
+                        candidate_song_ids = song_ids,
+                        candidate_scores = {str(song_id): EXISTING_GROUP_SONG_CONFIDENCE for song_id in song_ids},
+                        candidate_methods = {str(song_id): DBMethod.EXACT.name for song_id in song_ids},
+                    )
+                    issue.details['existing_group_ids'] = source_group_ids
+                    extra.issues.append(issue)
+                result = result_by_entry_id[entry.entry_id]
+                result.mappings.extend(extra.mappings)
+                result.issues.extend(extra.issues)
+                _merge_entry_result(summary, extra)
+                summary.existing_song_candidates += 1
+            continue
+
+        pending_ids = sorted(member.group_id for member in matches if member.status == DBGroupStatus.PENDING.value)
+        if pending_ids:
+            target = pending_ids[0]
+            # Keep legacy entries that already sit in another group out of the target group.
+            unreviewed_ids = tuple(
+                entry_id
+                for entry_id in group.unreviewed_entry_ids
+                if index.group_ids_by_entry_id.get(entry_id, frozenset({target})) <= {target}
+            )
+            group = replace(
+                group,
+                unreviewed_entry_ids = unreviewed_ids,
+                existing_group_id = target,
+                existing_group_ids = tuple(pending_ids),
+            )
+            summary.existing_group_entries += len(group.entry_ids)
+        categorized.append(group)
+
+    return categorized
+
+def plan_entries(
+    connection: psycopg.Connection,
+    entries: list[SourceEntry],
     *,
+    source_id: int,
     dry_run: bool = True,
     include_fuzzy: bool = True,
     fuzzy_limit: int = DEFAULT_FUZZY_LIMIT,
     min_fuzzy_confidence: float = DEFAULT_MIN_FUZZY_CONFIDENCE,
+    use_existing_groups: bool = False,
 ) -> MatchSummary:
-    if not dry_run:
-        ensure_matching_schema(connection)
-    source_type = get_source_type(connection, source_id)
-    if source_type != DBAuthority.APPLE_MUSIC.value:
-        raise ValueError('match_source currently expects a source with source_type APPLE_MUSIC.')
-
-    entries = _load_source_entries(connection, source_id)
+    '''
+    Plan mappings, review issues, and entry groups for the entries. Reads only.
+    '''
     summary = MatchSummary(source_id = source_id, dry_run = dry_run, total_entries = len(entries))
     entry_results: list[EntryMatchResult] = []
     source_isrc_issues = _build_source_isrc_conflict_issues(entries)
@@ -2026,6 +2197,8 @@ def match_source(
 
     unmatched_entries = [result.entry for result in entry_results if not result.has_candidate]
     groups = group_unmatched_entries(connection, unmatched_entries)
+    if use_existing_groups and groups:
+        groups = _categorize_with_existing_groups(connection, summary, groups, entry_results)
     summary.new_song_groups = groups
 
     group_by_entry_id: dict[int, NewSongGroup] = {}
@@ -2045,6 +2218,8 @@ def match_source(
                 'unreviewed_entry_ids': list(group.unreviewed_entry_ids),
                 'group_isrcs': list(group.isrcs),
             })
+            if group.existing_group_id is not None:
+                extra_details['existing_group_id'] = group.existing_group_id
         issue = Issue.create_no_candidate(
             entry_id = result.entry.entry_id,
             searched_authorities = [
@@ -2060,42 +2235,125 @@ def match_source(
         summary.issues.append(issue)
         summary.no_candidates += 1
 
-    if not dry_run:
-        with connection.transaction():
-            for mapping in summary.mappings:
-                _apply_mapping_plan(connection, mapping)
-            issue_ids_by_entry_id: dict[int, list[int]] = {}
-            for issue in summary.issues:
-                issue_id = _insert_issue(connection, issue)
-                issue_ids_by_entry_id.setdefault(issue.entry_id, []).append(issue_id)
+    return summary
 
-            applied_groups: list[NewSongGroup] = []
-            for group in groups:
-                member_entry_ids = sorted({*group.entry_ids, *group.unreviewed_entry_ids})
-                group_id = _insert_entry_group(connection, group)
-                _insert_entry_group_entries(connection, group_id, member_entry_ids)
+def _remap_entry_id_values(value: object, entry_id_map: Mapping[int, int], key: str | None = None) -> object:
+    if isinstance(value, dict):
+        return {item_key: _remap_entry_id_values(item, entry_id_map, str(item_key)) for item_key, item in value.items()}
+    if isinstance(value, list):
+        return [_remap_entry_id_values(item, entry_id_map, key) for item in value]
+    if key is not None and 'entry_id' in key and isinstance(value, int) and not isinstance(value, bool):
+        return entry_id_map.get(value, value)
+    return value
 
-                group_issue_ids = tuple(sorted({
-                    issue_id
-                    for entry_id in group.entry_ids
-                    for issue_id in issue_ids_by_entry_id.get(entry_id, [])
-                }))
-                _insert_entry_group_issues(connection, group_id, group_issue_ids)
-                applied_groups.append(
-                    NewSongGroup(
-                        entry_ids = group.entry_ids,
-                        group_id = group_id,
-                        unreviewed_entry_ids = group.unreviewed_entry_ids,
-                        issue_ids = group_issue_ids,
-                        isrcs = group.isrcs,
-                        normalized_core_titles = group.normalized_core_titles,
-                        min_duration_ms = group.min_duration_ms,
-                        max_duration_ms = group.max_duration_ms,
+def remap_match_summary(summary: MatchSummary, entry_id_map: Mapping[int, int], *, source_id: int | None = None) -> MatchSummary:
+    '''
+    Replace planning entry IDs with stored entry IDs, e.g. after inserting entries that were planned in memory.
+    '''
+    def remap(entry_id: int) -> int:
+        return entry_id_map.get(entry_id, entry_id)
+
+    def remap_ids(entry_ids: Iterable[int]) -> tuple[int, ...]:
+        return tuple(remap(entry_id) for entry_id in entry_ids)
+
+    return replace(
+        summary,
+        source_id = summary.source_id if source_id is None else source_id,
+        mappings = [replace(mapping, entry_id = remap(mapping.entry_id)) for mapping in summary.mappings],
+        issues = [
+            Issue(
+                entry_id = remap(issue.entry_id),
+                reason = issue.reason,
+                details = _remap_entry_id_values(issue.details, entry_id_map),  # type: ignore[arg-type]
+                song_id = issue.song_id,
+                match_method = issue.match_method,
+                severity = issue.severity,
+                source_section = issue.source_section,
+                json_path = issue.json_path,
+            )
+            for issue in summary.issues
+        ],
+        new_song_groups = [
+            replace(group, entry_ids = remap_ids(group.entry_ids), unreviewed_entry_ids = remap_ids(group.unreviewed_entry_ids))
+            for group in summary.new_song_groups
+        ],
+    )
+
+def apply_match_summary(connection: psycopg.Connection, summary: MatchSummary) -> MatchSummary:
+    '''
+    Write a planned summary: mappings, issues, new entry groups, and members of joined groups.
+    '''
+    ensure_matching_schema(connection)
+    with connection.transaction():
+        for mapping in summary.mappings:
+            _apply_mapping_plan(connection, mapping)
+        issue_ids_by_entry_id: dict[int, list[int]] = {}
+        for issue in summary.issues:
+            issue_id = _insert_issue(connection, issue)
+            issue_ids_by_entry_id.setdefault(issue.entry_id, []).append(issue_id)
+
+        applied_groups: list[NewSongGroup] = []
+        for group in summary.new_song_groups:
+            member_entry_ids = sorted({*group.entry_ids, *group.unreviewed_entry_ids})
+            group_id: int | None = None
+            if group.existing_group_id is not None:
+                existing = _get_entry_group_row(connection, group.existing_group_id, lock = True)
+                if existing is not None and existing['status'] == DBGroupStatus.PENDING.value:
+                    group_id = group.existing_group_id
+                    _insert_change_log(
+                        connection,
+                        table_name = 'entry_group_entries',
+                        row_pk = {'group_id': group_id},
+                        operation = 'INSERT',
+                        old_data = None,
+                        new_data = {'group_id': group_id, 'entry_ids': member_entry_ids},
+                        changed_by = MATCHER_NAME,
+                        reason = 'automatic matching: joined existing entry group',
                     )
-                )
+            if group_id is None:
+                group_id = _insert_entry_group(connection, replace(group, existing_group_id = None, existing_group_ids = ()))
+            _insert_entry_group_entries(connection, group_id, member_entry_ids)
 
-            summary.new_song_groups = applied_groups
+            group_issue_ids = tuple(sorted({
+                issue_id
+                for entry_id in group.entry_ids
+                for issue_id in issue_ids_by_entry_id.get(entry_id, [])
+            }))
+            _insert_entry_group_issues(connection, group_id, group_issue_ids)
+            applied_groups.append(replace(group, group_id = group_id, issue_ids = group_issue_ids))
 
+        summary.new_song_groups = applied_groups
+    return summary
+
+def match_source(
+    connection: psycopg.Connection,
+    source_id: int,
+    *,
+    dry_run: bool = True,
+    include_fuzzy: bool = True,
+    fuzzy_limit: int = DEFAULT_FUZZY_LIMIT,
+    min_fuzzy_confidence: float = DEFAULT_MIN_FUZZY_CONFIDENCE,
+    use_existing_groups: bool = False,
+) -> MatchSummary:
+    if not dry_run:
+        ensure_matching_schema(connection)
+    source_type = get_source_type(connection, source_id)
+    if source_type != DBAuthority.APPLE_MUSIC.value:
+        raise ValueError('match_source currently expects a source with source_type APPLE_MUSIC.')
+
+    entries = _load_source_entries(connection, source_id)
+    summary = plan_entries(
+        connection,
+        entries,
+        source_id = source_id,
+        dry_run = dry_run,
+        include_fuzzy = include_fuzzy,
+        fuzzy_limit = fuzzy_limit,
+        min_fuzzy_confidence = min_fuzzy_confidence,
+        use_existing_groups = use_existing_groups,
+    )
+    if not dry_run:
+        apply_match_summary(connection, summary)
     return summary
 
 def reject_entry_mapping(

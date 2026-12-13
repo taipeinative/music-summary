@@ -4,30 +4,18 @@ let portalGalleryPlayer = null;
 let portalGalleryPlayerToken = 0;
 
 function portalGalleryPlayButton(label) {
-  const name = `Play previews in ${label}`;
-  return `<button type="button" class="gallery-play" data-gallery-play title="${escapeHtml(name)}" aria-label="${escapeHtml(name)}" style="--progress: 0"><svg class="gallery-play-ring" viewBox="0 0 36 36" aria-hidden="true"><circle class="gallery-play-track" cx="18" cy="18" r="16.5" pathLength="100"/><circle class="gallery-play-progress" cx="18" cy="18" r="16.5" pathLength="100"/></svg><span class="gallery-play-icon">${audioPlayIcon}</span></button>`;
+  return renderRingPlayButton(`Play previews in ${label}`, 'data-gallery-play');
 }
 function portalGallerySetButton(button, status, label, detail = '') {
-  if (!button) return;
-  const playing = status === 'playing';
-  const name = playing ? `Pause previews in ${label}` : status === 'loading' ? `Loading previews in ${label}` : `${status === 'paused' ? 'Resume' : 'Play'} previews in ${label}`;
-  const text = detail ? `${name} (${detail})` : name;
-  button.classList.toggle('playing', playing);
-  button.classList.toggle('is-active', status !== 'idle');
-  button.setAttribute('aria-busy', String(status === 'loading'));
-  button.setAttribute('title', text);
-  button.setAttribute('aria-label', text);
-  button.querySelector('.gallery-play-icon').innerHTML = playing ? audioPauseIcon : audioPlayIcon;
-  if (status === 'idle') button.style.setProperty('--progress', '0');
+  const name = status === 'playing' ? `Pause previews in ${label}` : status === 'loading' ? `Loading previews in ${label}` : `${status === 'paused' ? 'Resume' : 'Play'} previews in ${label}`;
+  setRingPlayButton(button, status, detail ? `${name} (${detail})` : name);
 }
 function portalGalleryTrackDetail(player) {
   const track = player.tracks[player.index];
   return track ? `${player.index + 1} of ${player.tracks.length}: ${track.title || `Song ${track.songId}`}` : '';
 }
 function portalGalleryProgress(player) {
-  const duration = Number(player.audio?.duration);
-  const progress = Number.isFinite(duration) && duration > 0 ? (player.audio.currentTime / duration) * 100 : 0;
-  player.button.style.setProperty('--progress', String(Math.max(0, Math.min(progress, 100))));
+  setRingPlayProgress(player.button, player.audio);
 }
 function stopGalleryAudio() {
   portalGalleryPlayerToken++;
@@ -70,6 +58,7 @@ async function portalToggleGalleryPlayback(button, prefs, group, request) {
     return;
   }
   stopGalleryAudio();
+  stopListAudio();
   stopDetailAudio();
   stopPreviewAudio();
   const token = ++portalGalleryPlayerToken;

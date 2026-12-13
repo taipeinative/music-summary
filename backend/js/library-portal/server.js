@@ -988,7 +988,9 @@ function normalizePlanArtistRows(rows, errors, label = 'Song artists', { allowSo
       titles: normalizePlanTitleRows(row?.titles, errors, Number.isInteger(artistId) && artistId > 0 ? `Artist ${artistId}` : 'New Artist'),
       aliases: Array.isArray(row?.aliases) ? row.aliases.map((alias) => String(alias).trim()).filter(Boolean) : [],
       artwork: row?.artwork ? String(row.artwork).trim() : null,
-      authorities: normalizePlanAuthorityRows(row?.authorities)
+      authorities: normalizePlanAuthorityRows(row?.authorities),
+      // undefined keeps the artist's locations (src/countries.js syncArtistCountries); a list replaces them.
+      countries: Array.isArray(row?.countries) ? row.countries.map((country) => ({ countryCode: country?.countryCode ?? country?.country_code, relation: country?.relation })) : undefined
     }, (item) => {
       if (item.artistId) {
         return String(item.artistId);
@@ -1486,7 +1488,8 @@ function buildEntryGroupSongPlan(groupRow, entryRows, artistRows, albumRows, nam
           titles: normalizeTitleRows(artist.titles),
           aliases: artist.aliases || [],
           artwork: artist.artwork || null,
-          authorities: getPreviewAuthorityRows(artist.authorities)
+          authorities: getPreviewAuthorityRows(artist.authorities),
+          countries: artist.countries || []
         })),
         authorities: getPreviewAuthorityRows(albumRow?.authorities || [
           { authority: 1, authority_code: albumId }
@@ -1513,7 +1516,8 @@ function buildEntryGroupSongPlan(groupRow, entryRows, artistRows, albumRows, nam
       artwork: row?.artwork || rawArtist?.artwork || null,
       authorities: getPreviewAuthorityRows(row?.authorities || [
         { authority: 1, authority_code: code }
-      ])
+      ]),
+      countries: row?.countries || []
     };
   });
 
@@ -1529,7 +1533,8 @@ function buildEntryGroupSongPlan(groupRow, entryRows, artistRows, albumRows, nam
       titles: row ? normalizeTitleRows(row.titles) : [{ locale: 1, localeLabel: 'und', title: name, normalizedTitle: normalizeTitleForDb(name), fallback: true }],
       aliases: row?.aliases || [],
       artwork: row?.artwork || null,
-      authorities: getPreviewAuthorityRows(row?.authorities || [])
+      authorities: getPreviewAuthorityRows(row?.authorities || []),
+      countries: row?.countries || []
     }, (artist) => artist.artistId ? `id:${artist.artistId}` : `name:${artist.title.toLowerCase()}`);
   }
 
@@ -2011,6 +2016,11 @@ async function loadEntryGroupForSongPlan(client, groupId, { lock = false } = {})
   };
 }
 
+// An artist's Location rows for the song creation panel, in the shape the artist editor uses.
+function artistCountriesJsonSql(artistIdSql) {
+  return `COALESCE((SELECT jsonb_agg(jsonb_build_object('countryCode', country_code, 'relation', relation) ORDER BY relation, country_code) FROM artist_countries WHERE artist_id = ${artistIdSql}), '[]'::jsonb)`;
+}
+
 async function loadArtistAuthorityRows(client, authorityCodes, artistIds = []) {
   if (!authorityCodes.length && !artistIds.length) {
     return new Map();
@@ -2025,7 +2035,8 @@ async function loadArtistAuthorityRows(client, authorityCodes, artistIds = []) {
       COALESCE(primary_title.title, aa.authority_code) AS title,
       COALESCE(titles.titles, '[]'::jsonb) AS titles,
       COALESCE(aliases.aliases, '[]'::jsonb) AS aliases,
-      COALESCE(authorities.authorities, '[]'::jsonb) AS authorities
+      COALESCE(authorities.authorities, '[]'::jsonb) AS authorities,
+      ${artistCountriesJsonSql('a.artist_id')} AS countries
     FROM artists a
     LEFT JOIN artist_authorities aa
       ON a.artist_id = aa.artist_id AND aa.authority = 1
@@ -2124,7 +2135,8 @@ async function loadAlbumAuthorityRows(client, authorityCodes) {
           'artwork', artist.artwork,
           'titles', COALESCE(artist_titles.titles, '[]'::jsonb),
           'aliases', COALESCE(artist_aliases.aliases, '[]'::jsonb),
-          'authorities', COALESCE(artist_authorities.authorities, '[]'::jsonb)
+          'authorities', COALESCE(artist_authorities.authorities, '[]'::jsonb),
+          'countries', ${artistCountriesJsonSql('album_artist.artist_id')}
         )
         ORDER BY album_artist.display_order
       ) AS artists
@@ -3058,6 +3070,7 @@ async function insertArtistFromPlan(client, artist, { changedBy, reason }) {
     }
   }
 
+  await syncArtistCountries(client, artistId, artist.countries);
   artist.artistId = artistId;
   return artistId;
 }
@@ -3070,7 +3083,11 @@ function collectExistingArtistMetadataPlans(plan) {
     }
     const existing = artistPlans.get(artist.artistId);
     if (!existing || artist.titles.length > existing.titles.length) {
-      artistPlans.set(artist.artistId, artist);
+      // The same artist can appear as a song and an album artist; keep the Location rows of whichever copy has them.
+      const countries = artist.countries ?? existing?.countries;
+      artistPlans.set(artist.artistId, { ...artist, countries });
+    } else if (existing.countries === undefined && artist.countries !== undefined) {
+      existing.countries = artist.countries;
     }
   };
 
@@ -3135,6 +3152,7 @@ async function syncExistingArtistMetadataFromPlan(client, artist, { changedBy, r
     changedBy,
     reason
   });
+  await syncArtistCountries(client, artist.artistId, artist.countries);
 }
 
 async function insertAlbumFromPlan(client, album, { changedBy, reason }) {
@@ -5343,7 +5361,8 @@ function normalizePreviewDetailForSearch(type, detail) {
         authority: authority.authorityValue,
         authorityLabel: authority.authority,
         code: authority.code
-      }))
+      })),
+      countries: (detail.countries || []).map(({ countryCode, relation }) => ({ countryCode, relation }))
     };
   }
 

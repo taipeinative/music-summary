@@ -270,8 +270,10 @@ test('Detail and editor audio are mutually exclusive, including delayed failures
     addEventListener(name, listener) { this.listeners[name] = listener; }
   }
   const button = (container) => ({
-    classList: { add() {}, remove() {} },
+    classList: { add() {}, remove() {}, toggle() {} },
     setAttribute() {},
+    style: { setProperty() {} },
+    querySelector: () => null,
     closest: () => container
   });
   const detailButton = button({ dataset: { audioUrl: 'song-a' }, querySelector: () => null });

@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import plistlib
 import re
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, Iterable, TypeVar
 
 from music_db.normalize import normalize_artist, normalize_title
 from music_db.raw import determine_raw_names
@@ -15,6 +15,9 @@ from music_db.schema import *
 from music_db.typing import *
 import psycopg
 from psycopg.types.json import Json, Jsonb
+
+if TYPE_CHECKING:
+    from music_db.matching import MatchSummary, SourceEntry
 
 GENERIC = TypeVar('GENERIC')
 GENERIC_ENUM = TypeVar('GENERIC_ENUM', bound = Enum)
@@ -989,6 +992,238 @@ class JSONSource:
             'specialArtistNames': sorted(special_artist_names),
             'variousArtistIDs': sorted(various_artists, key = lambda x: int(x) if apple_music else x)
         }
+
+class XMLSource:
+    '''
+    Read an Apple Music (iTunes) Library XML export and import its tracks as entries.
+
+    Every selected track becomes one ITUNES entry. The entries are then matched like an
+    Apple Music source through `music_db.matching`: tracks that match a canonical song
+    get mappings, and the rest are grouped. Each new group is categorized against the
+    existing entry groups first, so a recording already waiting for review joins that
+    pending group, and a recording whose group was confirmed is proposed for its song.
+
+    `load` plans everything in memory and writes nothing unless `dry_run` is False.
+    '''
+
+    # Planning IDs for entries that are not stored yet; kept far above real entry IDs.
+    PLANNING_ENTRY_ID_BASE = 1_000_000_000
+    # Playlists whose tracks are always imported, even when they are not in the Library.
+    ALWAYS_INCLUDED_PLAYLISTS = ('Temporary Loops', )
+    REPO_ROOT = Path(__file__).resolve().parents[3]
+
+    @staticmethod
+    def _json_value(value: object) -> object:
+        if isinstance(value, datetime):
+            return value.isoformat()
+        if isinstance(value, bytes):
+            return None
+        return value
+
+    @staticmethod
+    def _source_file(path: Path) -> str:
+        path = path.resolve()
+        try:
+            return str(path.relative_to(XMLSource.REPO_ROOT))
+        except ValueError:
+            return str(path)
+
+    @staticmethod
+    def validate(path: str | Path, include_playlists: Iterable[str] = (), *, all_tracks: bool = False) -> dict[str, Any]:
+        '''
+        Parse the XML export. Like Legacy.XMLSource, tracks from the master Library
+        playlist, ALWAYS_INCLUDED_PLAYLISTS, and any named playlists are kept; `all_tracks` also keeps
+        "Playlist Only" tracks. Tracks without a name or a positive duration are skipped.
+        '''
+        source_path = Path(path)
+        if not source_path.is_absolute():
+            source_path = HERE / source_path
+        with source_path.open('rb') as handle:
+            library = plistlib.load(handle)
+
+        if not isinstance(library, dict):
+            raise ValueError('The XML export must contain a plist dictionary.')
+        export_time = library.get('Date')
+        tracks = library.get('Tracks')
+        playlists = library.get('Playlists', [])
+        if not isinstance(export_time, datetime):
+            raise ValueError('The XML export has no valid Date.')
+        if not isinstance(tracks, dict):
+            raise ValueError('The XML export has no Tracks dictionary.')
+        if not isinstance(playlists, list):
+            raise ValueError('The XML export Playlists must be a list.')
+
+        wanted = {*XMLSource.ALWAYS_INCLUDED_PLAYLISTS, *include_playlists}
+        selected_ids: set[int] | None = None
+        playlist_names_by_track: dict[int, list[str]] = {}
+        for playlist in playlists:
+            if not isinstance(playlist, dict):
+                continue
+            name = playlist.get('Name')
+            items = playlist.get('Playlist Items', [])
+            track_ids = [
+                int(item['Track ID'])
+                for item in items if isinstance(item, dict) and isinstance(item.get('Track ID'), int)
+            ] if isinstance(items, list) else []
+            if playlist.get('Master') or name in wanted:
+                selected_ids = (selected_ids or set()).union(track_ids)
+            if not playlist.get('Master') and 'Distinguished Kind' not in playlist and isinstance(name, str):
+                for track_id in track_ids:
+                    playlist_names_by_track.setdefault(track_id, []).append(name)
+
+        rows: list[dict[str, Any]] = []
+        skipped: list[dict[str, Any]] = []
+        for key, track in tracks.items():
+            if not isinstance(track, dict):
+                skipped.append({'track_id': key, 'reason': 'not a dictionary'})
+                continue
+            track_id = track.get('Track ID')
+            if not isinstance(track_id, int) or isinstance(track_id, bool) or track_id <= 0:
+                skipped.append({'track_id': key, 'reason': 'missing Track ID'})
+                continue
+            if not all_tracks and selected_ids is not None and track_id not in selected_ids:
+                continue
+            name = track.get('Name')
+            duration = track.get('Total Time')
+            if not isinstance(name, str) or not name.strip():
+                skipped.append({'track_id': track_id, 'reason': 'missing Name'})
+                continue
+            if not isinstance(duration, int) or isinstance(duration, bool) or duration <= 0:
+                skipped.append({'track_id': track_id, 'reason': 'missing Total Time', 'name': name})
+                continue
+            rows.append({
+                'track_id': track_id,
+                'persistent_id': track.get('Persistent ID'),
+                'name': name.strip(),
+                'artist': (track.get('Artist') or '').strip(),
+                'album': (track.get('Album') or '').strip(),
+                'album_artist': (track.get('Album Artist') or '').strip() or None,
+                'composer': track.get('Composer'),
+                'genre': track.get('Genre'),
+                'kind': track.get('Kind'),
+                'apple_music_track': bool(track.get('Apple Music', False)),
+                'matched': bool(track.get('Matched', False)),
+                'compilation': bool(track.get('Compilation', False)),
+                'disc_number': track.get('Disc Number'),
+                'disc_count': track.get('Disc Count'),
+                'track_number': track.get('Track Number'),
+                'track_count': track.get('Track Count'),
+                'duration': duration,
+                'year': track.get('Year'),
+                'release_date': XMLSource._json_value(track.get('Release Date')),
+                'added_date': XMLSource._json_value(track.get('Date Added')),
+                'modified_date': XMLSource._json_value(track.get('Date Modified')),
+                'play_count': int(track.get('Play Count', 0) or 0),
+                'skip_count': int(track.get('Skip Count', 0) or 0),
+                'playlist_only': bool(track.get('Playlist Only', False)),
+                'playlists': playlist_names_by_track.get(track_id, []),
+            })
+
+        rows.sort(key = lambda row: row['track_id'])
+        return {
+            '_validated': True,
+            'source': DBAuthority.ITUNES,
+            'time': export_time,
+            'path': source_path,
+            'source_file': XMLSource._source_file(source_path),
+            'tracks': rows,
+            'skipped': skipped,
+        }
+
+    @staticmethod
+    def build_entries(xml_source: dict[str, Any], *, source_id: int = 0, first_entry_id: int | None = None) -> list['SourceEntry']:
+        '''
+        Turn validated tracks into matching entries. Planning entry IDs are
+        PLANNING_ENTRY_ID_BASE + Track ID, so a dry-run report can be read back to the XML.
+        '''
+        from music_db.matching import SourceEntry
+
+        entries = []
+        for index, track in enumerate(xml_source['tracks']):
+            raw_json = {'format': 'LIBRARY_XML', **track}
+            entries.append(SourceEntry(
+                entry_id = XMLSource.PLANNING_ENTRY_ID_BASE + track['track_id'] if first_entry_id is None else first_entry_id + index,
+                source_id = source_id,
+                source_item_id = track['track_id'],
+                normalized_album = normalize_title(track['album']),
+                normalized_artist = normalize_artist(track['artist']),
+                normalized_title = normalize_title(track['name']),
+                raw_album = track['album'],
+                raw_artist = track['artist'],
+                raw_duration = track['duration'],
+                raw_json = raw_json,
+                raw_title = track['name'],
+                source_type = DBAuthority.ITUNES.value,
+            ))
+        return entries
+
+    @staticmethod
+    def load(
+        connection: psycopg.Connection,
+        xml_source: dict[str, Any] | str | Path,
+        *,
+        dry_run: bool = True,
+        include_fuzzy: bool = True,
+        fuzzy_limit: int | None = None,
+        min_fuzzy_confidence: float | None = None,
+        use_existing_groups: bool = True,
+    ) -> 'MatchSummary':
+        '''
+        Plan (and with dry_run = False, write) the source, its entries, and their matching.
+        '''
+        from music_db import matching
+
+        if not isinstance(xml_source, dict) or not xml_source.get('_validated'):
+            xml_source = XMLSource.validate(xml_source)  # type: ignore[arg-type]
+
+        with connection.cursor() as cur:
+            cur.execute('SELECT source_id FROM sources WHERE source_file = %s', (xml_source['source_file'], ))
+            existing = cur.fetchone()
+        if existing is not None:
+            raise ValueError(f'{xml_source["source_file"]} is already imported as source {existing[0]}.')
+
+        entries = XMLSource.build_entries(xml_source)
+        summary = matching.plan_entries(
+            connection,
+            entries,
+            source_id = 0,
+            dry_run = dry_run,
+            include_fuzzy = include_fuzzy,
+            fuzzy_limit = matching.DEFAULT_FUZZY_LIMIT if fuzzy_limit is None else fuzzy_limit,
+            min_fuzzy_confidence = matching.DEFAULT_MIN_FUZZY_CONFIDENCE if min_fuzzy_confidence is None else min_fuzzy_confidence,
+            use_existing_groups = use_existing_groups,
+        )
+        if dry_run:
+            return summary
+
+        for table in (SOURCES_TABLE, ENTRIES_TABLE, ENTRY_ISSUES_TABLE):
+            create(connection, table)
+        matching.ensure_matching_schema(connection)
+        with connection.transaction():
+            with connection.cursor() as cur:
+                cur.execute("""--sql
+                    INSERT INTO sources (export_date, import_date, source_file, source_type)
+                    VALUES (%s, %s, %s, %s)
+                    RETURNING source_id
+                """, (xml_source['time'], datetime.now(), xml_source['source_file'], DBAuthority.ITUNES.value))
+                source_id = int(cur.fetchone()[0])  # type: ignore[index]
+
+                entry_id_map: dict[int, int] = {}
+                for entry in entries:
+                    cur.execute("""--sql
+                        INSERT INTO entries (source_id, source_item_id, normalized_album, normalized_artist, normalized_title, raw_album, raw_artist, raw_duration, raw_json, raw_title)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        RETURNING entry_id
+                    """, (
+                        source_id, entry.source_item_id, entry.normalized_album, entry.normalized_artist, entry.normalized_title,
+                        entry.raw_album, entry.raw_artist, entry.raw_duration, Json(entry.raw_json), entry.raw_title,
+                    ))
+                    entry_id_map[entry.entry_id] = int(cur.fetchone()[0])  # type: ignore[index]
+
+            summary = matching.remap_match_summary(summary, entry_id_map, source_id = source_id)
+            summary.dry_run = False
+            matching.apply_match_summary(connection, summary)
+        return summary
 
 class Legacy:
     '''

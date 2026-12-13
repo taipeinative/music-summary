@@ -18,6 +18,14 @@ const entities = {
       albums: ['album_id'], album_titles: ['album_id'], album_authorities: ['album_id'],
       album_artists: ['album_id'], album_tracks: ['album_id'], album_track_counts: ['album_id']
     }
+  },
+  // Play counts and entry mappings are listening data, not song metadata.
+  songs: {
+    key: 'song_id',
+    owners: {
+      songs: ['song_id'], song_titles: ['song_id'], song_artists: ['song_id'],
+      song_authorities: ['song_id'], song_locales: ['song_id'], album_tracks: ['song_id']
+    }
   }
 };
 

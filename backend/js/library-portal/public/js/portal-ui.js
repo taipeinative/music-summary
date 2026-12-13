@@ -8,7 +8,7 @@ let portalRequest = 0;
 let portalConnection = null;
 let portalDetailRequest = 0;
 const resourceTables = { countries: 'country', albums: 'album', artists: 'artist', songs: 'song', entries: 'entry', sources: 'source' };
-const resourceNames = { countries: 'Countries', albums: 'Albums', artists: 'Artists', songs: 'Songs', entries: 'Entries', sources: 'Sources', mappings: 'Mapping', 'entry-groups': 'Mapping', issues: 'Issues', history: 'History', gallery: 'Gallery', stats: 'Stats', settings: 'Settings' };
+const resourceNames = { countries: 'Countries', albums: 'Albums', artists: 'Artists', songs: 'Songs', entries: 'Entries', sources: 'Sources', mappings: 'Mapping', 'entry-groups': 'Mapping', issues: 'Issues', history: 'History', gallery: 'Gallery', stats: 'Stats', tools: 'Tools', settings: 'Settings' };
 const navIcons = {
   countries: '<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18M5 6h14M5 18h14"/>',
   gallery: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8" cy="8" r="2"/><path d="m3 17 6-6 4 4 3-3 5 5"/>',
@@ -21,6 +21,7 @@ const navIcons = {
   issues: '<path d="m12 3 10 18H2Z M12 9v5M12 17v1"/>',
   history: '<path d="M3 11a9 9 0 1 1 2 7M3 4v7h7M12 7v6l4 2"/>',
   stats: '<path d="M3 21h18"/><rect x="5" y="12" width="3" height="6"/><rect x="10.5" y="5" width="3" height="13"/><rect x="16" y="9" width="3" height="9"/>',
+  tools: '<path d="M13.69 12.43A5 5 0 0 0 20.43 5.69L17.41 8.71 15.29 6.59 18.31 3.57A5 5 0 0 0 11.57 10.31L3.94 17.94A1.5 1.5 0 0 0 6.06 20.06Z"/>',
   settings: '<path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="10" cy="18" r="2"/>',
   logout: '<path d="M9 3H3v18h6M8 12h13m-5-5 5 5-5 5"/>'
 };
@@ -38,11 +39,16 @@ function portalView(resource = portalResource) {
   if (!Array.isArray(value.sort)) value.sort = [];
   return value;
 }
+// High contrast keeps the chosen hue but darkens it (65% of the color, at least 8:1 on white for every swatch);
+// portal.css html.high-contrast supplies black text, darker greys, visible borders and focus outlines.
 function portalTheme() {
   const color = portalColors[portalPreferences.theme];
-  document.documentElement.style.setProperty('--primary', color);
-  document.documentElement.style.setProperty('--primary-dark', color);
-  document.documentElement.style.setProperty('--primary-light', color);
+  const highContrast = portalPreferences.highContrast === true;
+  const primary = highContrast ? `color-mix(in srgb, ${color} 65%, black)` : color;
+  document.documentElement.classList.toggle('high-contrast', highContrast);
+  document.documentElement.style.setProperty('--primary', primary);
+  document.documentElement.style.setProperty('--primary-dark', primary);
+  document.documentElement.style.setProperty('--primary-light', primary);
   $('app-view').classList.toggle('nav-expanded', portalPreferences.pinned);
 }
 function portalClearSelection() {
@@ -222,7 +228,7 @@ renderSidebar = function () {
   const resource = portalResource;
   const countKey = (key) => key === 'mappings' ? portalPreferences.mappingMode : key === 'issues' && !portalPreferences.showResolvedIssueCount ? 'unresolvedIssues' : key;
   const item = (key, label, count = null) => `<button type="button" class="nav-item${(key === resource || (key === 'mappings' && resource === 'entry-groups')) ? ' active' : ''}" data-resource="${key}" aria-label="${label}" title="${label}"><span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true">${navIcons[key]}</svg></span><span class="nav-label">${label}</span>${count === null ? '' : `<span class="nav-count">${count}</span>`}</button>`;
-  $('sidebar-nav').innerHTML = '<hr class="nav-divider">' + ['albums', 'artists', 'songs', 'countries', 'entries', 'sources', 'mappings', 'issues', 'history'].map((key) => `${key === 'mappings' ? '<hr class="nav-divider">' : ''}${item(key, ({ countries: 'Country', albums: 'Album', artists: 'Artist', songs: 'Song', entries: 'Entry', sources: 'Source', mappings: 'Mapping', issues: 'Issue', history: 'History' })[key], state.summary?.[countKey(key)] || 0)}`).join('') + `<div class="nav-bottom">${item('gallery', 'Gallery')}${item('stats', 'Stats')}${item('settings', 'Settings')}${item('logout', 'Logout')}</div>`;
+  $('sidebar-nav').innerHTML = '<hr class="nav-divider">' + ['albums', 'artists', 'songs', 'countries', 'entries', 'sources', 'mappings', 'issues', 'history'].map((key) => `${key === 'mappings' ? '<hr class="nav-divider">' : ''}${item(key, ({ countries: 'Country', albums: 'Album', artists: 'Artist', songs: 'Song', entries: 'Entry', sources: 'Source', mappings: 'Mapping', issues: 'Issue', history: 'History' })[key], state.summary?.[countKey(key)] || 0)}`).join('') + `<div class="nav-bottom">${item('gallery', 'Gallery')}${item('stats', 'Stats')}${item('tools', 'Tools')}${item('settings', 'Settings')}${item('logout', 'Logout')}</div>`;
   $('sidebar-nav').querySelectorAll('[data-resource]').forEach((button) => button.onclick = async () => {
     try {
       portalSetMobileMenu(false, false);
@@ -256,12 +262,15 @@ async function portalNavigate(resource, candidate = null) {
   const settings = resource === 'settings';
   const gallery = resource === 'gallery';
   const stats = resource === 'stats';
+  const tools = resource === 'tools';
+  $('app-view').classList.toggle('no-detail', tools); // Tools has no details panel
   $('results').classList.toggle('gallery-view', gallery);
   $('results').classList.toggle('stats-view', stats);
+  $('results').classList.toggle('tools-view', tools);
   $('results').classList.toggle('table-view', Boolean(resourceTables[resource]) || resource === 'history');
-  for (const id of ['portal-query', 'portal-pagination', 'portal-reload']) $(id).classList.toggle('hidden', settings);
-  $('portal-query').classList.toggle('hidden', settings || stats);
-  $('portal-pagination').classList.toggle('hidden', settings || gallery || stats);
+  for (const id of ['portal-query', 'portal-pagination', 'portal-reload']) $(id).classList.toggle('hidden', settings || tools);
+  $('portal-query').classList.toggle('hidden', settings || stats || tools);
+  $('portal-pagination').classList.toggle('hidden', settings || gallery || stats || tools);
   $('portal-filter').classList.toggle('hidden', gallery);
   $('gallery-grouping').classList.toggle('hidden', !gallery);
   $('gallery-sort').classList.toggle('hidden', !gallery);
@@ -278,6 +287,7 @@ async function portalNavigate(resource, candidate = null) {
     portalPreferences.view = resource; portalSave(); renderSidebar(); portalSettings(); return;
   }
   if (stats) return portalLoadStats(request);
+  if (tools) return portalLoadTools(request);
   $('portal-search').value = prefs.search;
   if (gallery) return portalLoadGallery(prefs, request);
   if (!candidate) $('results').innerHTML = '<p class="meta">Loading…</p>';
@@ -306,7 +316,7 @@ async function portalNavigate(resource, candidate = null) {
   $('portal-filter').classList.toggle('is-active', Boolean(prefs.filters.length || prefs.sort.length || prefs.includeConfirmed || prefs.includeResolved));
 }
 function portalSettings() {
-  $('results').innerHTML = `<section class="portal-settings"><div class="portal-theme-setting"><span>Theme color</span><div class="portal-theme-colors" role="group" aria-label="Theme color">${Object.entries(portalColors).map(([name, color]) => `<button type="button" data-theme="${name}" style="--swatch: ${color}" aria-label="${name[0].toUpperCase() + name.slice(1)}" aria-pressed="${name === portalPreferences.theme}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg></button>`).join('')}</div></div><label>Keep navigation expanded<input id="portal-pinned" type="checkbox" ${portalPreferences.pinned ? 'checked' : ''}></label><label>Multilingual fields<select id="portal-language">${[['original', 'Original'], ['english', 'English'], ['chinese', '中文']].map(([value, label]) => `<option value="${value}" ${value === portalPreferences.language ? 'selected' : ''}>${label}</option>`).join('')}</select></label></section>`;
+  $('results').innerHTML = `<section class="portal-settings"><div class="portal-theme-setting"><span>Theme color</span><div class="portal-theme-colors" role="group" aria-label="Theme color">${Object.entries(portalColors).map(([name, color]) => `<button type="button" data-theme="${name}" style="--swatch: ${color}" aria-label="${name[0].toUpperCase() + name.slice(1)}" aria-pressed="${name === portalPreferences.theme}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg></button>`).join('')}</div></div><label>High contrast<input id="portal-high-contrast" type="checkbox" ${portalPreferences.highContrast ? 'checked' : ''}></label><label>Keep navigation expanded<input id="portal-pinned" type="checkbox" ${portalPreferences.pinned ? 'checked' : ''}></label><label>Multilingual fields<select id="portal-language">${[['original', 'Original'], ['english', 'English'], ['chinese', '中文']].map(([value, label]) => `<option value="${value}" ${value === portalPreferences.language ? 'selected' : ''}>${label}</option>`).join('')}</select></label></section>`;
   $('results').querySelector('.portal-settings').insertAdjacentHTML('beforeend', `<label>Auto complete edit metadata<input id="portal-auto-edit-metadata" type="checkbox" ${portalPreferences.autoEditMetadata ? 'checked' : ''}></label>`);
   $('results').querySelector('.portal-settings').insertAdjacentHTML('beforeend', `<label>Show resolved issue count in navbar<input id="portal-resolved-issue-count" type="checkbox" ${portalPreferences.showResolvedIssueCount ? 'checked' : ''}></label>`);
   document.querySelectorAll('[data-theme]').forEach((button) => { button.onclick = () => {
@@ -314,7 +324,7 @@ function portalSettings() {
     document.querySelectorAll('[data-theme]').forEach((item) => item.setAttribute('aria-pressed', String(item === button)));
     portalTheme(); portalSave();
   }; });
-  for (const [id, key] of [['portal-pinned', 'pinned'], ['portal-language', 'language'], ['portal-auto-edit-metadata', 'autoEditMetadata'], ['portal-resolved-issue-count', 'showResolvedIssueCount']]) $(id).onchange = () => { portalPreferences[key] = $(id).type === 'checkbox' ? $(id).checked : $(id).value; portalTheme(); renderSidebar(); portalSave(); };
+  for (const [id, key] of [['portal-high-contrast', 'highContrast'], ['portal-pinned', 'pinned'], ['portal-language', 'language'], ['portal-auto-edit-metadata', 'autoEditMetadata'], ['portal-resolved-issue-count', 'showResolvedIssueCount']]) $(id).onchange = () => { portalPreferences[key] = $(id).type === 'checkbox' ? $(id).checked : $(id).value; portalTheme(); renderSidebar(); portalSave(); };
 }
 const originalShowTableDetail = showTableDetail;
 showTableDetail = async function (table, id) {
@@ -322,6 +332,7 @@ showTableDetail = async function (table, id) {
   const request = portalDetailRequest + 1;
   try {
     if (table === 'country') { portalDetailRequest++; stopDetailAudio(); return await portalCountryDetail(id, request); }
+    if (table === 'year') { portalDetailRequest++; stopDetailAudio(); return await portalYearDetail(id, request); }
     if (table !== 'source') return await originalShowTableDetail(table, id);
     portalDetailRequest++;
     const detail = await fetchJson(`/api/v1/sources/${encodeURIComponent(id)}`);
